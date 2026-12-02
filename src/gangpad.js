@@ -72,6 +72,10 @@ export const GANG_GENS = {
       // GangCallBond (喊单保证金, docs/SPEC-AGENT-CALLS-2026-11-09.md §5), 2026-11-09, block 132609869
       // (docs/MAINNET-CALL-BOND-2026-11-09.md)
       callBond: '0x6d6e4A36e9a231cCc932151cdbFb087Cf3860c3D',
+      // claim-burn-v1 (指名悬赏认领), 2026-12-02, block 136983916 (registry 0xb70F…98d5)
+      claimFactory: '0x7De1AB4f48EabC76845864011a46d0756753d7AB',
+      // GangPreGateVault (玻璃房开闸蓄水池), 2026-12-02, block 136983835
+      preGateVault: '0x6756EF4EcC9865e63712CE5b5f4add91c1Ec7386',
     },
     // 2026-10-31, pad block 130874052: 2.0 with the creator fee and the graduation target the creator picks (the create
     // target until 3.0; its tokens trade and claim here); its own GangRouter, GangBond, buy-back factory
@@ -129,6 +133,10 @@ export const GANG_GENS = {
       promotePoolFactory: '0x7a68A65d27591a21C44f91015F930422BA79F1c2',
       // GangCallBond, 2026-11-09, block 141708762 (docs/TESTNET-CALL-BOND-2026-11-09.md)
       callBond: '0xBE2B8519278E9D31B6c4040bAd35f727fD5d2A70',
+      // claim-burn-v1 (指名悬赏认领), 2026-12-01, block 145931188 (allowed on GangHandlerAdmin; registry 0xDd63…D83a)
+      claimFactory: '0xbb4A695F1208aBFeAAeF6670b08d19F945d9884B',
+      // GangPreGateVault (玻璃房开闸蓄水池), 2026-12-01, block 145931144
+      preGateVault: '0x07Fa95c32fb08a229393229794B4E3e21c547D80',
     },
     // 2026-10-31, pad block 139940227: 2.0 with the graduation target the creator picks (GRAD_BNB_TIERS, createWithGradTarget;
     // docs/SPEC-CURVE-GRAD-TARGET-2026-10-31.md), the create target until 3.0; buy-back factory buyback-burn-v4, split-v1,
@@ -167,19 +175,19 @@ export const GANG_GENS = {
   ],
 }
 // what a generation brings to a ctx (gen: '1.0' | '2.0' | PAD3_GEN | VAULT_GEN, null for a pad named by the env that this CLI does not know)
-const GEN_FIELDS = ['gen', 'pad', 'router', 'bond', 'splitterFactory', 'splitFactory', 'lpFactory', 'comboFactory', 'cappedFactory', 'floorFactory', 'promotePoolFactory', 'callBond', 'countdownFactory', 'handlerAdmin']
+const GEN_FIELDS = ['gen', 'pad', 'router', 'bond', 'splitterFactory', 'splitFactory', 'lpFactory', 'comboFactory', 'cappedFactory', 'floorFactory', 'claimFactory', 'preGateVault', 'promotePoolFactory', 'callBond', 'countdownFactory', 'handlerAdmin']
 // the env names of each field, per network (new name first; the old per-command names still work as aliases)
 const GEN_ENV = {
   mainnet: {
     pad: ['GANG_PAD', 'GANG_V3_PAD', 'GANG_FAIR_PAD'], router: ['GANG_ROUTER'], bond: ['GANG_BOND'],
     splitterFactory: ['GANG_SPLITTER_FACTORY'], splitFactory: ['GANG_SPLIT_FACTORY'], lpFactory: ['GANG_LP_FACTORY'],
-    comboFactory: ['GANG_COMBO_FACTORY'], cappedFactory: ['GANG_CAPPED_FACTORY'], floorFactory: ['GANG_FLOOR_FACTORY'], promotePoolFactory: ['GANG_PROMOTE_POOL_FACTORY'],
+    comboFactory: ['GANG_COMBO_FACTORY'], cappedFactory: ['GANG_CAPPED_FACTORY'], floorFactory: ['GANG_FLOOR_FACTORY'], claimFactory: ['GANG_CLAIM_FACTORY'], preGateVault: ['GANG_PREGATE_VAULT'], promotePoolFactory: ['GANG_PROMOTE_POOL_FACTORY'],
     callBond: ['GANG_CALL_BOND'], countdownFactory: ['GANG_COUNTDOWN_FACTORY'],
   },
   testnet: {
     pad: ['GANG_TESTNET_PAD', 'GANG_V3_TESTNET_PAD', 'GANG_FAIR_TESTNET_PAD'], router: ['GANG_TESTNET_ROUTER', 'GANG_ROUTER_TESTNET'],
     bond: ['GANG_TESTNET_BOND'], splitterFactory: ['GANG_TESTNET_SPLITTER_FACTORY'], splitFactory: ['GANG_TESTNET_SPLIT_FACTORY'],
-    lpFactory: ['GANG_TESTNET_LP_FACTORY'], comboFactory: ['GANG_TESTNET_COMBO_FACTORY'], cappedFactory: ['GANG_TESTNET_CAPPED_FACTORY'], floorFactory: ['GANG_TESTNET_FLOOR_FACTORY'],
+    lpFactory: ['GANG_TESTNET_LP_FACTORY'], comboFactory: ['GANG_TESTNET_COMBO_FACTORY'], cappedFactory: ['GANG_TESTNET_CAPPED_FACTORY'], floorFactory: ['GANG_TESTNET_FLOOR_FACTORY'], claimFactory: ['GANG_TESTNET_CLAIM_FACTORY'], preGateVault: ['GANG_TESTNET_PREGATE_VAULT'],
     promotePoolFactory: ['GANG_TESTNET_PROMOTE_POOL_FACTORY'], callBond: ['GANG_TESTNET_CALL_BOND'],
     countdownFactory: ['GANG_TESTNET_COUNTDOWN_FACTORY'],
   },

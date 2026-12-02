@@ -20,6 +20,7 @@ import { AGENT_WINDOW_ABI, agentWindowSupport, parseAgentWindow } from './agentw
 import { missingRead } from './base.js'
 import { parseVenue, venueRefusal } from './venue.js'
 import { CD_ALONE, CD_FLAGS, COUNTDOWN_ABI, COUNTDOWN_FACTORY_ABI, countdownConfig, countdownCreateView, countdownFactoryAddress, countdownNotLive, countdownRaw, countdownShown, formatCountdown, parseCountdownSpec, sameConfig, simulateCountdown } from './countdown.js'
+import { CLAIM_ABI, CLAIM_FACTORY_ABI, CLAIM_FLAGS, claimFactoryAddress, claimNotDeployed, claimOf, parseClaimSpec, simulateClaim } from './claimbounty.js'
 import { CAPPED_ABI, CAPPED_FACTORY_ABI, cappedFactoryAddress, cappedLine, cappedNotDeployed, cappedOf, cappedParts, capUnits, capVolume, COVERAGE_NOTE, OTHER_ASSETS_NOTE, parseCappedSpec, PERMANENT_NOTE as CAPPED_PERMANENT_NOTE, quoteUnits, simulateCapped, splitPcts } from './capped.js'
 
 /**
@@ -62,13 +63,13 @@ import { CAPPED_ABI, CAPPED_FACTORY_ABI, cappedFactoryAddress, cappedLine, cappe
  */
 
 // the dev's recipient modules by flag, as the creator-fee note names them
-const MODULE_NAMES = { buyback: 'buy-back splitter', split: 'split module', lp: 'LP splitter', combo: 'combined recipient', capped: 'capped recipient', floor: 'floor module', countdown: 'countdown reward module', promote: 'promoter pool module' }
+const MODULE_NAMES = { buyback: 'buy-back splitter', split: 'split module', lp: 'LP splitter', combo: 'combined recipient', capped: 'capped recipient', floor: 'floor module', claim: 'claim bounty module', countdown: 'countdown reward module', promote: 'promoter pool module' }
 /**
- * The modules cloned for ONE token address before the token exists (floor-v1, countdown-v1): the plan keeps that address,
+ * The modules cloned for ONE token address before the token exists (floor-v1, countdown-v1, claim-burn-v1): the plan keeps that address,
  * the salt and the metadata under the module's own key, and the create reuses them.
  */
-const PINNED = { floor: 'floor module', countdown: 'countdown reward module' }
-const pinnedOf = (p) => (p?.module === 'floor' ? p.floor : p?.module === 'countdown' ? p.countdown : null) ?? null
+const PINNED = { floor: 'floor module', countdown: 'countdown reward module', claim: 'claim bounty module' }
+const pinnedOf = (p) => (p?.module === 'floor' ? p.floor : p?.module === 'countdown' ? p.countdown : p?.module === 'claim' ? p.claim : null) ?? null
 const LAUNCH_DIR = process.env.GANG_LAUNCH_DIR || join(dirname(DIR), 'launch')
 const TTL_MS = 7 * 24 * 3600_000
 const PAD_ABI = parseAbi([
@@ -129,6 +130,10 @@ const UNTRUSTED = {
     why: '--floor (a floor module) needs WBNB, GANG or a quote listed in the pad\'s QuoteRegistry: its treasury counts on the quote arriving and leaving in full, the keeper serves only those quotes, and an unlisted quote may call a payee back on transfer',
     hint: 'drop --quote (WBNB), use a listed quote, or launch without --floor',
   },
+  claim: {
+    why: '--claim-platform / --claim-target (claim-burn-v1) needs WBNB, GANG or a quote listed in the pad\'s QuoteRegistry so the keeper can serve it and expire buy-backs work cleanly',
+    hint: 'drop --quote (WBNB), use a listed quote, or launch without --claim-platform / --claim-target',
+  },
 }
 export async function untrustedBuybackQuote(read, net, quote, mode = 'buyback') {
   if (!isAddress(quote ?? '')) return { error: '--quote must be a 0x address', got: quote ?? null }
@@ -141,13 +146,13 @@ export async function untrustedBuybackQuote(read, net, quote, mode = 'buyback') 
   if (listed) return null
   return {
     error: listed === null
-      ? `could not read the pad's QuoteRegistry to check the ${{ combo: '--buyback / --lp / --split', capped: '--tax-cap', floor: '--floor', countdown: '--countdown-reward', promote: '--promote' }[mode] ?? `--${mode}`} quote: try again`
+      ? `could not read the pad's QuoteRegistry to check the ${{ combo: '--buyback / --lp / --split', capped: '--tax-cap', floor: '--floor', claim: '--claim-platform', countdown: '--countdown-reward', promote: '--promote' }[mode] ?? `--${mode}`} quote: try again`
       : UNTRUSTED[mode].why,
     quote, hint: UNTRUSTED[mode].hint,
   }
 }
 
-export const LAUNCH_FLAGS = ['dev-buy', 'bond', 'bond-hold', 'bond-days', 'buyback', 'buyback-to', 'split', 'lp', 'lp-to', 'tax-cap', 'tax-cap-share', 'after-cap', 'floor', 'redeem-fee', 'countdown-reward', ...CD_FLAGS, 'restart']
+export const LAUNCH_FLAGS = ['dev-buy', 'bond', 'bond-hold', 'bond-days', 'buyback', 'buyback-to', 'split', 'lp', 'lp-to', 'tax-cap', 'tax-cap-share', 'after-cap', 'floor', 'redeem-fee', 'countdown-reward', ...CD_FLAGS, ...CLAIM_FLAGS, 'restart']
 const NOTE_FLAGS = ['note', 'conf', 'reveal-after']
 /** `gang fair create --dev-buy`, with or without --bond (index.js stops the lone flag, runLaunch the chained one). */
 /** --tax-cap-share / --after-cap without --tax-cap (index.js stops the lone flags, runLaunch the chained ones). */
@@ -157,11 +162,11 @@ export const REDEEM_FEE_ALONE = '--redeem-fee goes with --floor: it is the % of 
 export const FAIR_DEV_BUY = 'a 打新 dev buys its shares in the create itself: use --shares <n> (not --dev-buy)'
 
 /** The run asks for a chained launch (`kind` 'v3' | 'fair'). */
-export const isLaunch = (kind, flag, opt = () => undefined) => flag('bond') || flag('buyback') || flag('split') || flag('lp') || (kind === 'v3' && (flag('dev-buy') || flag('tax-cap') || flag('floor') || flag('countdown-reward'))) || wantsPoolModule(kind, flag, opt)
+export const isLaunch = (kind, flag, opt = () => undefined) => flag('bond') || flag('buyback') || flag('split') || flag('lp') || (kind === 'v3' && (flag('dev-buy') || flag('tax-cap') || flag('floor') || flag('countdown-reward') || flag('claim-platform') || flag('claim-target'))) || wantsPoolModule(kind, flag, opt)
 /** The recipient modules a launch can clone (their flags): one alone clones its own module, several a combined one. */
 const MODULE_FLAGS = ['buyback', 'split', 'lp']
 /** How a module's flags read in a message. */
-const MOD_FLAG = { buyback: '--buyback', split: '--split', lp: '--lp', combo: 'more than one of --buyback / --lp / --split', capped: '--tax-cap', floor: '--floor', countdown: '--countdown-reward', promote: '--promote on a taxed token' }
+const MOD_FLAG = { buyback: '--buyback', split: '--split', lp: '--lp', combo: 'more than one of --buyback / --lp / --split', capped: '--tax-cap', floor: '--floor', claim: '--claim-platform / --claim-target', countdown: '--countdown-reward', promote: '--promote on a taxed token' }
 
 /** "a 30-minute agent window" / "no agent window". */
 const windowWords = (m) => (m ? `a ${m}-minute agent window` : 'no agent window')
@@ -227,6 +232,23 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
   if (kind === 'fair') {
     const f = ['countdown-reward', ...CD_FLAGS].find((x) => flag(x))
     if (f) fail(`--${f} is for V3 tokens: it makes the tax recipient a countdown reward module, and a 打新 token has no recipient`)
+  }
+  if (kind === 'fair') {
+    const f = CLAIM_FLAGS.find((x) => flag(x))
+    if (f) fail(`--${f} is for V3 tokens: it makes the tax recipient a claim bounty module, and a 打新 token has no recipient`)
+  }
+  // --claim-platform / --claim-target: GangClaimModule (claim-burn-v1)
+  const claiming = kind === 'v3' && (flag('claim-platform') || flag('claim-target'))
+  if (!claiming) {
+    const f = ['claim-days', 'claim-creator-bps', 'claim-payee'].find((x) => flag(x))
+    if (f) fail(`--${f} goes with --claim-platform <x|github|square> --claim-target <handle>`)
+  }
+  if (claiming) {
+    if (!flag('claim-platform') || !flag('claim-target')) {
+      fail('--claim-platform and --claim-target must be given together (e.g. --claim-platform github --claim-target openclaw/openclaw)')
+    }
+    const other = ['floor', 'redeem-fee', 'countdown-reward', ...CD_FLAGS, 'buyback', 'buyback-to', 'lp', 'lp-to', 'split', 'tax-cap', 'tax-cap-share', 'after-cap', 'recipient', 'vault'].find((x) => flag(x))
+    if (other) fail(`--${other} does not go with --claim-platform / --claim-target: a token has one tax recipient, and the claim bounty module takes it`)
   }
   // --countdown-reward: the countdown reward module (GangCountdownReward) of a V3 launch: the token's one recipient slot
   const countdown = kind === 'v3' && flag('countdown-reward')
@@ -348,6 +370,32 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
     const factory = countdownFactoryAddress(testnet)
     if (!factory) fail(countdownNotLive(testnet))
     cdSpec = { ...spec, factory }
+  }
+
+  // --claim-platform / --claim-target: a taxed V3 token whose recipient is a GangClaimModule (claim-burn-v1)
+  let claimSpec = null
+  if (claiming) {
+    const inRange = (f) => flag(f) && Number(opt(f)) >= 1 && Number(opt(f)) <= 5
+    if (!inRange('buy-tax') || !inRange('sell-tax')) {
+      fail('--claim-platform / --claim-target needs a taxed token: add --buy-tax and --sell-tax, each 1–5 (in %)', { buyTax: opt('buy-tax') ?? null, sellTax: opt('sell-tax') ?? null })
+    }
+    const div = Number(opt('dividend', '0'))
+    if (div === 100) fail('--dividend 100 leaves nothing for the recipient, so the claim bounty would never fill from tax: lower it or drop --claim-platform')
+    if (!(div >= 0 && div < 100)) fail('--dividend must be a number between 0 and 100 (in %)', { got: opt('dividend') })
+    const spec = parseClaimSpec({
+      platform: opt('claim-platform'),
+      target: opt('claim-target'),
+      days: opt('claim-days'),
+      creatorBps: opt('claim-creator-bps'),
+      payee: opt('claim-payee'),
+    })
+    if (spec.error) {
+      const { error, ...extra } = spec
+      fail(error, extra)
+    }
+    const factory = claimFactoryAddress(testnet)
+    if (!factory) fail(claimNotDeployed(testnet))
+    claimSpec = { ...spec, factory }
   }
 
   // --buyback: a taxed V3 token whose recipient (the part left after holders) is the dev's splitter
@@ -477,7 +525,7 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
     if (!(div >= 0 && div <= 100)) fail('--dividend must be a number between 0 and 100 (in %)', { got: opt('dividend') })
     poolMod = { factory }
   }
-  const mod = cdSpec ? 'countdown' : floorSpec ? 'floor' : cappedSpec ? 'capped' : comboSpec ? 'combo' : buyback ? 'buyback' : split ? 'split' : lp ? 'lp' : poolMod ? 'promote' : null
+  const mod = claimSpec ? 'claim' : cdSpec ? 'countdown' : floorSpec ? 'floor' : cappedSpec ? 'capped' : comboSpec ? 'combo' : buyback ? 'buyback' : split ? 'split' : lp ? 'lp' : poolMod ? 'promote' : null
 
   const client = createPublicClient({ chain: net.chain, transport: rpcTransport(net.rpcs) })
   const read = (address, abi, functionName, args = []) => client.readContract({ address, abi, functionName, args })
@@ -499,7 +547,7 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
     if (aw.minutes < support.min || aw.minutes > support.max) fail(`--agent-window must be ${support.min}–${support.max} minutes on this pad`, { got: aw.minutes })
   }
   const key = [net.chainId, net.pad, me.toLowerCase(), kind, name, symbol].join('|')
-  const cloneStep = { buyback: 'buyback-splitter', split: 'split-module', lp: 'lp-splitter', combo: 'combo-module', capped: 'capped-module', floor: 'floor-module', countdown: 'countdown-module', promote: 'promote-module' }[mod]
+  const cloneStep = { buyback: 'buyback-splitter', split: 'split-module', lp: 'lp-splitter', combo: 'combo-module', capped: 'capped-module', floor: 'floor-module', claim: 'claim-module', countdown: 'countdown-module', promote: 'promote-module' }[mod]
   const steps = [...(mod ? [cloneStep] : []), kind === 'v3' ? 'create' : 'create (dev shares included)', ...(mod ? ['bind'] : []),
     ...(cdSpec?.seed ? ['seed'] : []), ...(devBuy ? ['dev-buy'] : []), ...(bond ? ['bond'] : [])]
   const rerun = 're-run this same command after executing it'
@@ -554,14 +602,14 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
   if (rebuilt && plan.agentWindow !== undefined && plan.agentWindow !== awMinutes) {
     return fail(`this launch built its create with ${windowWords(plan.agentWindow)}: run it again with ${plan.agentWindow ? `--agent-window ${plan.agentWindow}` : 'no --agent-window'}, or add --restart for a new module and token`, { module: plan.splitter })
   }
-  // the module this plan cloned: 'split' / 'lp' / 'combo' / 'capped' when it says so, else a --buyback splitter (plans from before --split)
-  const planMod = plan?.salt ? (['split', 'lp', 'combo', 'capped', 'floor', 'countdown', 'promote'].includes(plan.module) ? plan.module : 'buyback') : null
-  const modNoun = { buyback: 'splitter', split: 'split module', lp: 'LP splitter', combo: 'combined recipient', capped: 'capped recipient', floor: 'floor module', countdown: 'countdown reward module', promote: 'promoter pool module' }
+  // the module this plan cloned: 'split' / 'lp' / 'combo' / 'capped' / 'floor' / 'claim' / 'countdown' / 'promote' when it says so, else a --buyback splitter (plans from before --split)
+  const planMod = plan?.salt ? (['split', 'lp', 'combo', 'capped', 'floor', 'claim', 'countdown', 'promote'].includes(plan.module) ? plan.module : 'buyback') : null
+  const modNoun = { buyback: 'splitter', split: 'split module', lp: 'LP splitter', combo: 'combined recipient', capped: 'capped recipient', floor: 'floor module', claim: 'claim bounty module', countdown: 'countdown reward module', promote: 'promoter pool module' }
   if (mod && created && !plan.splitter) {
     return fail(`this launch was created without ${MOD_FLAG[mod]} (its recipient is fixed): run it again without ${mod === 'combo' ? '--buyback / --lp / --split' : MOD_FLAG[mod]}, or add --restart for a new token`)
   }
   if (planMod && mod !== planMod && (!created || mod)) {
-    const again = planMod === 'combo' ? 'the same --buyback / --lp / --split as before' : planMod === 'capped' ? 'the same --tax-cap / --tax-cap-share / --split / --after-cap as before' : planMod === 'floor' ? 'the same --floor / --redeem-fee / --tax-cap / --tax-cap-share / --split as before' : planMod === 'countdown' ? 'the same --countdown-reward / --cd-* settings as before' : MOD_FLAG[planMod]
+    const again = planMod === 'combo' ? 'the same --buyback / --lp / --split as before' : planMod === 'capped' ? 'the same --tax-cap / --tax-cap-share / --split / --after-cap as before' : planMod === 'floor' ? 'the same --floor / --redeem-fee / --tax-cap / --tax-cap-share / --split as before' : planMod === 'claim' ? 'the same --claim-platform / --claim-target / --claim-* settings as before' : planMod === 'countdown' ? 'the same --countdown-reward / --cd-* settings as before' : MOD_FLAG[planMod]
     return fail(`this launch began with ${MOD_FLAG[planMod]} (its ${modNoun[planMod]} is cloned or on the way): run it again with ${again}${mod ? ` instead of ${MOD_FLAG[mod]}` : ''}, or add --restart${mod ? '' : ' without it'}`)
   }
 
@@ -1074,6 +1122,79 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
     }
   }
 
+  // ---- claim bounty module (claim-burn-v1): cloned for one CREATE2 abcd token address before the create
+  if (claimSpec && !created) {
+    const quote = flag('quote') ? opt('quote') : net.wbnb
+    if (!plan?.salt) {
+      const refused = await untrustedBuybackQuote(read, net, quote, 'claim')
+      if (refused) {
+        const { error, ...extra } = refused
+        return fail(error, extra)
+      }
+      if ((await client.getCode({ address: claimSpec.factory }) ?? '0x') === '0x') {
+        const env = testnet ? 'GANG_TESTNET_CLAIM_FACTORY' : 'GANG_CLAIM_FACTORY'
+        return fail(`GangClaimModuleFactory has no code at ${claimSpec.factory} on ${testnet ? 'the BSC testnet' : 'BSC mainnet'}${process.env[env] ? ` (fix ${env})` : ''}`, { factory: claimSpec.factory })
+      }
+      const vctx = { ...net, client, read }
+      const handler = await read(net.pad, FLOOR_PAD_ABI, 'taxHandler')
+      const buyBps = Math.round(Number(opt('buy-tax')) * 100), sellBps = Math.round(Number(opt('sell-tax')) * 100)
+      const probe = await mineToken(vctx, me, { args: [name, symbol, '', handler, buyBps, sellBps, false] }).catch((e) => fail('could not read the pad\'s token deployer (RPC error)', { detail: e.shortMessage || e.message.split('\n')[0], retry: 'same command again' }))
+      if (!probe) return fail('--claim-platform / --claim-target needs a pad with the CREATE2 (abcd) vanity deployer enabled', { pad: net.pad })
+      const salt = `0x${randomBytes(32).toString('hex')}`
+      const at = await read(claimSpec.factory, CLAIM_FACTORY_ABI, 'predict', [me, salt])
+      if (claimSpec.payee !== zeroAddress && claimSpec.payee.toLowerCase() === at.toLowerCase()) {
+        return fail('--claim-payee cannot be the claim module itself', { module: at })
+      }
+      const dry = await simulateClaim(client, me, claimSpec.factory, CLAIM_FACTORY_ABI, 'create', [probe.token, quote, claimSpec.platformId, claimSpec.targetIdHash, claimSpec.claimDuration, claimSpec.creatorBps, claimSpec.payee, salt])
+      if (dry.failed) return out({ success: false, step: 'claim-module', factory: claimSpec.factory, ...tag('claim-module'), ...dry.failed })
+      io.checkMeta()
+      const logo = await io.resolveLogo()
+      const meta = await io.resolveMeta({ name, symbol, logoURI: logo.logoURI })
+      const tokenAt = await mineToken(vctx, me, { args: [name, symbol, meta.metaURI, handler, buyBps, sellBps, false] })
+      const args = [tokenAt.token, quote, claimSpec.platformId, claimSpec.targetIdHash, claimSpec.claimDuration, claimSpec.creatorBps, claimSpec.payee, salt]
+      const sim = await simulateClaim(client, me, claimSpec.factory, CLAIM_FACTORY_ABI, 'create', args)
+      if (sim.failed) return out({ success: false, step: 'claim-module', factory: claimSpec.factory, ...tag('claim-module'), ...sim.failed })
+      writePlan(key, {
+        ...base, salt, splitter: at, factory: claimSpec.factory, module: 'claim',
+        claim: { token: tokenAt.token, salt: tokenAt.salt, logoURI: logo.logoURI, ...(logo.uploaded && { uploaded: true }), metaURI: meta.metaURI, metadata: meta.metadata, buyBps, sellBps, platform: claimSpec.platformSlug, target: claimSpec.normalized, targetIdHash: claimSpec.targetIdHash },
+      })
+      const data = encodeFunctionData({ abi: CLAIM_FACTORY_ABI, functionName: 'create', args })
+      return out({
+        ...step({ chainId: net.chainId }, { from: me, to: claimSpec.factory, data }, {
+          step: 'claim-module', chainId: Number(net.chainId), factory: claimSpec.factory, module: at,
+          tokenWillBe: tokenAt.token, addressSuffix: 'abcd', metaURI: meta.metaURI, metadata: meta.metadata, logoURI: logo.logoURI,
+          quote, platform: claimSpec.platformSlug, target: claimSpec.normalized, targetIdHash: claimSpec.targetIdHash,
+          claimDays: claimSpec.claimDays, creatorBps: claimSpec.creatorBps, claimUrl: claimSpec.claimUrl, permanent: true,
+          note: `clones your claim-burn-v1 bounty module for ${claimSpec.platformLabel} (${claimSpec.normalized}) at ${at} targeting ${tokenAt.token}. Target can claim with any BSC wallet (no Agent ID required) within ${claimSpec.claimDays} days after graduation; if unclaimed, 100% auto buybacks & burns. Share check: ${claimSpec.claimUrl}`,
+        }, flag('calldata'), io.summarize),
+        ...tag('claim-module', { module: at, token: tokenAt.token, next: `${rerun}: it then builds the create, at that address, with the claim module as the recipient` }),
+      })
+    }
+    if (!plan.claim) return fail('this launch\'s plan has no token address for its claim module: add --restart', { module: plan.splitter })
+    if ((await client.getCode({ address: plan.splitter }) ?? '0x') === '0x') {
+      return out({
+        success: false, ...tag('claim-module', { module: plan.splitter }), error: 'the claim module is not on chain yet',
+        hint: `if the clone was executed, wait for it to land and ${rerun.replace(' after executing it', '')}; if it was not, add --restart to build it again`,
+      })
+    }
+    const s = await claimOf(read, plan.splitter)
+    if (!s || s.dev.toLowerCase() !== me.toLowerCase() || s.bound) {
+      return fail('the module at this launch\'s address is not an unbound claim bounty module of this wallet: add --restart', { module: plan.splitter })
+    }
+    if (
+      s.platform !== claimSpec.platformId ||
+      s.targetIdHash.toLowerCase() !== claimSpec.targetIdHash.toLowerCase() ||
+      s.claimDays !== claimSpec.claimDays ||
+      s.creatorBps !== claimSpec.creatorBps
+    ) {
+      return fail('this launch\'s claim module was cloned with different target / duration / creator-bps terms: re-run with the same --claim-* flags, or add --restart for a new module and token', { module: plan.splitter })
+    }
+    const buyBps = Math.round(Number(opt('buy-tax')) * 100), sellBps = Math.round(Number(opt('sell-tax')) * 100)
+    if (buyBps !== plan.claim.buyBps || sellBps !== plan.claim.sellBps) {
+      return fail(`this launch's claim module was cloned for a token with a ${plan.claim.buyBps / 100}% buy / ${plan.claim.sellBps / 100}% sell tax: run it again with those, or add --restart`, { module: plan.splitter, token: plan.claim.token })
+    }
+  }
+
   // ---- promoter pool module: cloned for the dev before the create, at predict(dev, plan.salt)
   if (poolMod && !created) {
     if (!plan?.salt) {
@@ -1249,8 +1370,9 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
   const isCapped = plan.module === 'capped'
   const isPromote = plan.module === 'promote'
   const isFloor = plan.module === 'floor'
+  const isClaim = plan.module === 'claim'
   const isCountdown = plan.module === 'countdown'
-  const buybackState = () => (plan.splitter && !isSplit && !isLp && !isCombo && !isCapped && !isPromote && !isFloor && !isCountdown ? splitterOf(read, plan.splitter) : null)
+  const buybackState = () => (plan.splitter && !isSplit && !isLp && !isCombo && !isCapped && !isPromote && !isFloor && !isClaim && !isCountdown ? splitterOf(read, plan.splitter) : null)
   const countdownState = async () => {
     if (!plan.splitter || !isCountdown) return null
     const raw = await countdownRaw(read, plan.splitter, { factory: plan.factory, admin: net.handlerAdmin, me, getBlock: () => client.getBlock() })
@@ -1286,6 +1408,10 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
     if (fls) done.floor = floorShown(fls, token)
     const cds = await countdownState()
     if (cds) done.countdown = cds
+    if (plan.splitter && isClaim) {
+      const cls = await claimOf(read, plan.splitter)
+      if (cls) done.claimBounty = { ...cls, ...(plan.claim?.platform && { platformSlug: plan.claim.platform, target: plan.claim.target, claimUrl: `https://gang.fun/claim/${plan.claim.platform}/${plan.claim.target}` }) }
+    }
     if (plan.splitter && isPromote) done.promote = { module: plan.splitter, next: `gang promote status --token ${token}${testnet ? ' --testnet' : ''}`, note: `your part of the pool tax comes two ways: pushed to you at once, and what the escrow holds for trades with no promoter, which stays in the module until you claim it: gang promote claim-pool --token ${token}${testnet ? ' --testnet' : ''}` }
     // 2.0: where the creator fee of a V3 token is claimed (and that a module does not get it)
     const share = kind === 'v3' ? await creatorFeeShareOf({ chainId: net.chainId, pad: net.pad, read }).catch(() => null) : null
@@ -1300,15 +1426,15 @@ export async function runLaunch(kind, { io, runV3, runFair, runBond, padNotes })
 
   // ---- bind the splitter / split module / LP splitter / combined or capped recipient to the token (anyone may; the launch does it right after the create)
   if (plan.splitter) {
-    const abi = isPromote ? POOL_ABI : isCountdown ? COUNTDOWN_ABI : isFloor ? FLOOR_ABI : isCapped ? CAPPED_ABI : isCombo ? COMBO_ABI : isSplit ? SPLIT_ABI : isLp ? LP_ABI : SPLITTER_ABI
+    const abi = isPromote ? POOL_ABI : isCountdown ? COUNTDOWN_ABI : isClaim ? CLAIM_ABI : isFloor ? FLOOR_ABI : isCapped ? CAPPED_ABI : isCombo ? COMBO_ABI : isSplit ? SPLIT_ABI : isLp ? LP_ABI : SPLITTER_ABI
     const bound = await read(plan.splitter, abi, 'token')
     if (bound === zeroAddress) {
-      const sim = await (isPromote ? simulatePool : isCountdown ? simulateCountdown : isFloor ? simulateFloor : isCapped ? simulateCapped : isCombo ? simulateCombo : isSplit ? simulateSplit : isLp ? simulateLp : simulateCall)(client, me, plan.splitter, abi, 'bind', [token])
+      const sim = await (isPromote ? simulatePool : isCountdown ? simulateCountdown : isClaim ? simulateClaim : isFloor ? simulateFloor : isCapped ? simulateCapped : isCombo ? simulateCombo : isSplit ? simulateSplit : isLp ? simulateLp : simulateCall)(client, me, plan.splitter, abi, 'bind', [token])
       if (sim.failed) return out({ success: false, step: 'bind', ...tag('bind', { token }), ...sim.failed })
       const data = encodeFunctionData({ abi, functionName: 'bind', args: [token] })
       return out({
         ...step({ chainId: net.chainId }, { from: me, to: plan.splitter, data }, {
-          step: 'bind', chainId: Number(net.chainId), token, ...(isSplit || isCombo || isCapped || isPromote || isFloor || isCountdown ? { module: plan.splitter } : { splitter: plan.splitter }),
+          step: 'bind', chainId: Number(net.chainId), token, ...(isSplit || isCombo || isCapped || isPromote || isFloor || isClaim || isCountdown ? { module: plan.splitter } : { splitter: plan.splitter }),
           ...(isFloor && floorNow && {
             redeemFeePct: floorNow.redeemFeePct, cap: floorNow.cap, payPct: floorNow.payPct,
             payees: floorNow.payees.map(({ index, payee, pctOfPayees, pctOfRecipientUntilCap }) => ({ index, payee, pctOfPayees, pctOfRecipientUntilCap })),

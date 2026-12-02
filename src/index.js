@@ -30,6 +30,9 @@ import { runLp, LP_EVENT_ABIS } from './lp.js'
 import { runCombo, COMBO_EVENT_ABIS } from './combo.js'
 import { runCapped, CAPPED_EVENT_ABIS } from './capped.js'
 import { runFloor, FLOOR_ABI, FLOOR_EVENT_ABIS } from './floor.js'
+import { runClaimBounty, CLAIM_EVENT_ABIS } from './claimbounty.js'
+import { runPreGate, PREGATE_EVENT_ABIS } from './pregate.js'
+import { runArena, ARENA_EVENT_ABIS } from './arena.js'
 import { runBase, BASE_EVENT_ABIS } from './base.js'
 import { CD_ALONE, CD_FLAGS, COUNTDOWN_EVENT_ABIS, runCountdown } from './countdown.js'
 import { GRAD_ALONE, GRAD_EVENT_ABIS, GRAD_FLAGS, runGradReward } from './gradreward.js'
@@ -1688,9 +1691,9 @@ const PREFLIGHT_NEXT = [
 // commands whose JSON result carries `update`; `watch` streams NDJSON and help is plain text
 const UPDATE_CHECKED = new Set(['version', '--version', '-v', 'preflight', 'list', 'trending', 'invite', 'weekly', 'campaign', 'hot', 'new', 'near-grad', 'notes', 'agents', 'token', 'info', 'status', 'portfolio', 'quote',
   'buy', 'follow', 'sell', 'claim', 'mint', 'withdraw', 'release', 'upload-logo', 'create', 'execute', 'tx', 'fair', 'v3', 'bond',
-  'buyback', 'split', 'lp', 'combo', 'capped', 'floor', 'base', 'grad-reward', 'countdown', 'fly', 'creator-fee', 'promote', 'call-bond'])
+  'buyback', 'split', 'lp', 'combo', 'capped', 'floor', 'claim-bounty', 'pregate', 'arena', 'base', 'grad-reward', 'countdown', 'fly', 'creator-fee', 'promote', 'call-bond'])
 // gang tx decodes these beside the V2 / Soft / U / S pads' events (GangLaunchpad: both kinds; the tax router; the vaults)
-const GANG_EVENT_ABIS = [...V3_EVENT_ABIS, ...FAIR_EVENT_ABIS, ...FLY_EVENT_ABIS, ...SPLIT_EVENT_ABIS, ...LP_EVENT_ABIS, ...COMBO_EVENT_ABIS, ...CAPPED_EVENT_ABIS, ...FLOOR_EVENT_ABIS, ...COUNTDOWN_EVENT_ABIS, ...BASE_EVENT_ABIS, ...GRAD_EVENT_ABIS, ...PROMOTE_EVENT_ABIS, CALL_BOND_ABI]
+const GANG_EVENT_ABIS = [...V3_EVENT_ABIS, ...FAIR_EVENT_ABIS, ...FLY_EVENT_ABIS, ...SPLIT_EVENT_ABIS, ...LP_EVENT_ABIS, ...COMBO_EVENT_ABIS, ...CAPPED_EVENT_ABIS, ...FLOOR_EVENT_ABIS, ...CLAIM_EVENT_ABIS, ...PREGATE_EVENT_ABIS, ...ARENA_EVENT_ABIS, ...COUNTDOWN_EVENT_ABIS, ...BASE_EVENT_ABIS, ...GRAD_EVENT_ABIS, ...PROMOTE_EVENT_ABIS, CALL_BOND_ABI]
 // Split with three amounts is the event of four module kinds, and the amounts mean different things in each (a buy-back
 // splitter's toBuyback / toDev, an LP splitter's toLp / toDev, a promoter pool's toEscrow / toDev, a floor module's
 // toTreasury / toPayees): gang tx asks the
@@ -1698,7 +1701,7 @@ const GANG_EVENT_ABIS = [...V3_EVENT_ABIS, ...FAIR_EVENT_ABIS, ...FLY_EVENT_ABIS
 const BUYBACK_SPLIT_ABI = [parseAbi(['event Split(uint256 incoming, uint256 toBuyback, uint256 toDev)'])]
 const SHARED_SPLIT = {
   topic: encodeEventTopics({ abi: FLOOR_ABI, eventName: 'Split' })[0],
-  byType: (kind) => (kind === 'lp-burn-v1' ? LP_EVENT_ABIS : kind === 'promote-pool-v1' ? PROMOTE_EVENT_ABIS : kind === 'floor-v1' ? FLOOR_EVENT_ABIS
+  byType: (kind) => (kind === 'lp-burn-v1' ? LP_EVENT_ABIS : kind === 'promote-pool-v1' ? PROMOTE_EVENT_ABIS : kind === 'floor-v1' ? FLOOR_EVENT_ABIS : kind === 'claim-burn-v1' ? CLAIM_EVENT_ABIS
     : String(kind ?? '').startsWith('buyback-burn-') ? BUYBACK_SPLIT_ABI : null),
 }
 
@@ -1933,6 +1936,15 @@ async function main() {
     case 'floor':
       await refuseFly('a floor module')
       return runFloor(args[1], { opt, flag, out, fail, summarize: summarizePreview })
+    case 'claim-bounty':
+      await refuseFly('a claim bounty module')
+      return runClaimBounty(args[1], { opt, flag, out, fail, summarize: summarizePreview })
+    case 'pregate':
+      await refuseFly('a pre-gate vault')
+      return runPreGate(args[1], { opt, flag, out, fail, summarize: summarizePreview })
+    case 'arena':
+      await refuseFly('an AI arena')
+      return runArena(args[1], { opt, flag, out, fail, summarize: summarizePreview })
     case 'base':
       return runBase(args[1], { opt, flag, out, fail, summarize: summarizePreview })
     case 'grad-reward':
