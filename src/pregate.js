@@ -70,6 +70,15 @@ export function preGateNotDeployed(testnet) {
   return `GangPreGateVault is not set on ${testnet ? 'the BSC testnet' : 'BSC mainnet'} yet: export ${env}=0x… after deploying DeployGangPreGateVault`
 }
 
+/** Mainnet vaults that take no new deposits. Status, cancel, execute, claim and exit keep working. */
+export const PAUSED_PREGATE_VAULTS = ['0x6756EF4EcC9865e63712CE5b5f4add91c1Ec7386']
+
+export const PREGATE_PAUSED = 'Pre-Gate deposits are paused on BSC mainnet. Existing positions can still use status, cancel, claim and exit.'
+
+export function preGateDepositsPaused(testnet, vault) {
+  return !testnet && PAUSED_PREGATE_VAULTS.some((v) => v.toLowerCase() === String(vault).toLowerCase())
+}
+
 export async function simulatePreGate(client, from, to, functionName, args, value = 0n) {
   try {
     const res = await client.simulateContract({ account: from, address: to, abi: PREGATE_ABI, functionName, args, value })
@@ -158,6 +167,7 @@ export async function runPreGate(sub, { opt, flag, out, fail, summarize }) {
 
   const me = walletFor({ chainId: net.chainId }, opt('from'))
   if (sub === 'deposit') {
+    if (preGateDepositsPaused(testnet, vault)) return fail(PREGATE_PAUSED, { vault, token: tokAddr })
     const amt = parseAmount(fail, 'amount', opt('amount'))
     const value = parseEther(amt)
     const sim = await simulatePreGate(client, me, vault, 'depositBnb', [tokAddr], value)
