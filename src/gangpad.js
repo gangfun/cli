@@ -35,6 +35,11 @@ export const VAULT_GEN = '2.0-vault'
  */
 export const PAD3_GEN = '3.0'
 
+export const GANG_QUOTE = {
+  mainnet: '0x0c6302401aa5325c2e36f170f52c00b1d220b405',
+  testnet: '0x976f358746094c908f5dd7e1870e97b85c314212',
+}
+
 /**
  * GangLaunchpad generations on each network, newest first (2.0 金库版 aside: always last, see VAULT_GEN). A create goes to
  * the first; a token already out stays on the pad that created it and is served with that generation's GangRouter,

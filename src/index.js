@@ -347,7 +347,7 @@ wallet once its agent window is open).
                                          estimate). 打新: my shares; after launch reward on / out, how much I can sell and stay
                                          in, to claim. Graduated / launched: poolSellAll (what selling my balance into the pool
                                          pays as of the next block: expectOut / minOut for amountOutMin). V2 / Soft: balance
-  gang quote --token <addr> --amount <n> V2 / Soft / U / S curve buy (Soft: BNB; V2 / U / S: the quote ERC-20). V3 / 打新:
+  gang quote --token <addr> --amount <n> GangSwap curve or pair, V2 / Soft / U / S curve buy. V3 / 打新:
                                          gang buy simulates the trade and shows expectTokens (nothing sent before gang execute)
   gang buy --token <addr> --amount <n> [--slippage 1] [--follow <note tx>] [--note "<why>" [--conf 0-100] [--reveal-after 1-72h]] [--ref <inviter>] [--promoter <addr>]
                                          --amount = what to spend, in the token's quote (--bnb is the older name of the flag).
@@ -641,7 +641,7 @@ creator, less any promoter share the creator set, before and after graduation, n
                                          module's. gang info / status (the creator's) and gang portfolio show it too
   gang creator-fee --token <addr> --close-window
                                          anyone can preview the closing collection for a graduated GangSwap v2 token
-                                         after the one-minute grace period. The closing collection pays the creator 0 WBNB.
+                                         after the one-minute grace period. The closing collection pays the creator 0 in the token's quote.
                                          Show the preview and wait for approval before gang execute
 
 PROMOTER SHARE (GangLaunchpad 3.0, 0.34.0+; GANG_PROMOTE_POOL_FACTORY / GANG_TESTNET_PROMOTE_POOL_FACTORY):
@@ -723,28 +723,23 @@ AGENT WINDOW (GangLaunchpad 3.0, 0.49.0+; the pad says whether it is open):
                                          read-only: that wallet's trades of the token since the handoff (traded: true
                                          only once the chain shows one), its balance then and now
 
-GANGSWAP (GangLaunchpad 3.0, 0.53.0+; the pad says whether it is open):
-  gang create … --venue gangswap [--grad 6|9|12|15] [--agent-window <1-1440>] [--grad-reward <seed> …]
-                                         the curve graduates into GangSwap instead of PancakeSwap (--venue pancake, the
-                                         default). PERMANENT. On the curve it is an ordinary V3 token; afterwards it trades on
-                                         GangSwap, not PancakeSwap, and sites such as DexScreener may not list it. The preview
-                                         shows the version fixed at create, the fee rules and the buy-back schedule.
-                                         v1: 1% WBNB fee on buys (70% creator, 30% platform), 1% token fee burned on sells.
-                                         v2: 1% WBNB fee on buys and sells. All fees go to the platform during the buy-back,
-                                         for one minute after its last step, and on the first collection after that.
-                                         Later collections split 70% to the creator and 30% to the platform.
-                                         The buy-back starts at graduation. v1 takes about 40 steps over about 5 minutes.
-                                         v2 takes about 40 to 140 steps, capped at 0.5% of effective quote per step.
-                                         WBNB quote, untaxed, alone: no tax, dividend, recipient, --quote / --ref-pool,
-                                         --promote, --base, --vault, modules, countdown reward, bond, launch in one command, --fair / --fly.
-                                         --grad-reward goes with it (0.54.0+, where the pad serves it; GRADUATION REWARD below)
-                                         gang tx --hash then checks the token really is a GangSwap one, and on which version
-  gang buy / gang sell                   after graduation: GangSwapRouter only (BNB by default, --use-quote pays WBNB; a sell
-                                         pays WBNB, --to-bnb BNB), never GangRouter or PancakeSwap: a PancakeSwap pool of such a
-                                         token is someone else's. Prices follow the pool's effective reserves; only its real
-                                         BNB can be paid out, and a trade large against it is warned about. The router's code
-                                         must be a GangSwapRouter build this CLI knows and the router of the token's own
-                                         version, or nothing is built. gang info / status show gangSwap, including the v2 fee window
+GANGSWAP (an optional graduation venue on GangLaunchpad 3.0):
+  gang create … --venue gangswap [--quote WBNB|GANG] [--grad 6|9|12|15] [--agent-window <1-1440>] [--grad-reward <seed> …]
+                                         The quote and venue are fixed at create. WBNB is the default. GANG is open on BSC
+                                         mainnet and testnet where the pad serves it. The GANG graduation target uses the QuoteRegistry’s
+                                         fixed amount for the selected BNB tier. Omit --ref-pool. The curve is untaxed.
+                                         A scheduled buy-back and burn starts at graduation. v2 buys and sells pay 1% in
+                                         the quote. Fees go to the platform during the buy-back, for 60 seconds after its
+                                         last step and on the first collection after that. Later collections split 70% to
+                                         the creator and 30% to the platform.
+                                         No tax, dividend, recipient, promoter share, base, vault, countdown reward, bond,
+                                         chained launch, --fair or --fly. The graduation reward is funded in the quote.
+  gang info / status / quote             Read the quote, graduation target, fee rules or buy quote on the curve or pair.
+  gang buy / gang sell                   After graduation, trades use the token's GangSwapRouter. WBNB: buys pay BNB by
+                                         default, --use-quote pays WBNB. Sells pay WBNB, or BNB with --to-bnb.
+                                         GANG: trades pay and receive GANG. --pay-bnb previews a separate BNB → GANG swap
+                                         first. --to-bnb shows a separate GANG → BNB conversion after the sell. Follow the
+                                         preview’s follow-up command with the GANG received.
 
 GRADUATION REWARD (冲毕业奖励, GangLaunchpad 3.0, 0.42.0+; open on BSC mainnet and testnet; the pad says whether it is open):
   gang create … --grad-reward <seed> [--gr-min-buy <amount>] [--gr-entries <1-20>] [--gr-last <0-50>] [--gr-refund-days <30-180>]
@@ -767,10 +762,9 @@ GRADUATION REWARD (冲毕业奖励, GangLaunchpad 3.0, 0.42.0+; open on BSC main
                                          --floor). gang buy / gang sell previews say whether a buy counts (rewards.gradReward)
                                          and what a sell takes out
   gang create … --venue gangswap --grad-reward <seed> [--gr-min-buy …] [--gr-entries …] [--gr-last …] [--gr-refund-days …]
-                                         0.54.0+, only where the pad serves it (asked before any wrap or approval; mainnet
-                                         does not yet): the same reward on a GangSwap token, seeded in WBNB. One step per run
-                                         of the same command: wrap-bnb, approve-quote (exactly the seed, only if the approval is
-                                         short; a larger one you gave before is left as it is), then the create
+                                         Where the pad serves it, seed the reward in the token's quote. One step per run:
+                                         wrap-bnb if paying in WBNB and short, approve-quote if the pad's approval is short
+                                         (exactly the seed), then create
                                          (with --agent-window too). No --gr-carry, --promote or --countdown-reward: the
                                          unclaimed rest always goes back to you. The seed is never part of the GangSwap pool
                                          or its buy-back. The grad-reward commands below work on it (retry-carry: never owed)
@@ -1154,6 +1148,7 @@ function padNotes(kind, sub, pre = {}) {
     },
     skipped: (follow) => ({ ...noteSkipped(note), ...followSkipped(follow) }),
     pool: note ? { agentNote: POOL_NO_NOTE } : {},
+    conversion: note ? { agentNote: { ...NO_NOTE, hint: `${NO_NOTE.hint} Add it to the token buy after the conversion lands.` } } : {},
   }
 }
 
@@ -1587,6 +1582,7 @@ async function routed(verb) {
   if (flag('ref') && !(verb === 'buy' || verb === 'mint')) fail('--ref (an inviter) applies to gang buy / mint / follow only', { token })
   if (flag('promoter') && verb !== 'buy') fail('--promoter applies to gang buy only: a wallet binds by its first buy', { token })
   const kind = await padKind(token, verb)
+  if (flag('convert-quote') && (verb !== 'sell' || kind !== 'gangswap')) fail('--convert-quote is for gang sell on a GANG GangSwap token only', { token, kind })
   if (flag('promoter') && kind !== 'v3') fail('--promoter is for V3 curve tokens on GangLaunchpad 3.0', { token, kind })
   if (flag('cd-uncounted') && !(verb === 'buy' && kind === 'v3')) fail('--cd-uncounted applies to gang buy of a graduated V3 token with a countdown reward', { token, kind })
   // 铸币飞轮 mints name the inviter in the contract call (fly.js); every other buy / mint carries the invite tag
@@ -2207,7 +2203,9 @@ async function main() {
     case 'quote': {
       const token = tokenArg(), bnb = spendArg()
       if (!bnb) fail('--amount required (Soft archive: BNB; V2: quote ERC-20 amount; --bnb is the older name)')
-      if ((await padKind(token, 'quote')) !== 'legacy') {
+      const kind = await padKind(token, 'quote')
+      if (kind === 'gangswap') return runV3('quote', { ...PAD_IO, out: tagKind(kind) })
+      if (kind !== 'legacy') {
         fail('gang quote prices V2 / Soft / U / S curve buys; on GangLaunchpad, gang buy simulates the trade and shows expectTokens (nothing is sent before gang execute)', { token })
       }
       const me = bawAddress()

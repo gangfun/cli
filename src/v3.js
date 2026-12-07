@@ -3,12 +3,12 @@ import { decimalsOf, defaultRefPool, dividendOf, VAULT_ABI, fundingStep as fund,
 import { API, isGangSwapRow } from './discover.js'
 import { UA } from './version.js'
 import { walletFor } from './fair.js'
-import { atTokenPad, CREATOR_FEE_ABI, creatorFeeShareOf, genFields, GRAD_TARGET_ABI, gradTargetBnbOf, gradTiersOf, KIND_UNREAD, MERGED_ERRORS_ABI, MERGED_HINTS, NOT_ON_MAINNET, notThisKind, PAD3_GEN, padNets, rpcTransport, tokenVaultOf, VAULT_GEN, VAULT_NO_BOND, vaultGenOf, vaultModeOf } from './gangpad.js'
+import { atTokenPad, CREATOR_FEE_ABI, creatorFeeShareOf, GANG_QUOTE, genFields, GRAD_TARGET_ABI, gradTargetBnbOf, gradTiersOf, KIND_UNREAD, MERGED_ERRORS_ABI, MERGED_HINTS, NOT_ON_MAINNET, notThisKind, PAD3_GEN, padNets, rpcTransport, tokenVaultOf, VAULT_GEN, VAULT_NO_BOND, vaultGenOf, vaultModeOf } from './gangpad.js'
 import { createNote, curveCreatorFee } from './creatorfee.js'
 import { checkPromoter, DEFAULT_WINDOW_DAYS, firstBuyWarning, followPromoter, isMissingRead, HINTS as PROMOTE_HINTS, parsePromote, poolFactoryAddress, poolOf, promoteField, promoteLine, PROMOTE_PAD_ABI } from './promote.js'
-import { poolPayBnb, poolTrade } from './pool.js'
-import { GANGSWAP_EVENT_ABIS, GANGSWAP_PAD_ABI, createInput, gangSwapCreateCheck, gangSwapEventDecoders, gangSwapRevert, gangSwapCreateView, gangSwapFeeView, gangSwapRouterWarning, gangSwapSellQuote, gangSwapGradSupport, gangSwapSupport, gangSwapTrade, gangSwapVersion, gangSwapView, HINTS as GANGSWAP_HINTS } from './gangswap.js'
-import { parseVenue, venueRefusal } from './venue.js'
+import { pancakeQuote, PoolError, poolPayBnb, poolTrade } from './pool.js'
+import { GANGSWAP_EVENT_ABIS, GANGSWAP_PAD_ABI, createInput, gangSwapCreateCheck, gangSwapEventDecoders, gangSwapRevert, GANG_BNB_OUT_WARNING, gangSwapBnbOut, gangSwapBuyQuote, gangSwapCreateFunction, gangSwapCreateView, gangSwapQuoteConversion, gangSwapQuoteSymbol, gangSwapFeeView, gangSwapRouterWarning, gangSwapSellQuote, gangSwapGradSupport, gangSwapSupport, gangSwapTrade, gangSwapVersion, gangSwapView, HINTS as GANGSWAP_HINTS } from './gangswap.js'
+import { gangSwapQuote, parseVenue, venueRefusal } from './venue.js'
 import { decodeLogs } from './chain.js'
 import { bondGuard } from './bond.js'
 import { callBondGuard } from './callbond.js'
@@ -164,7 +164,9 @@ const bnbOf = (wei) => Number(wei / 10n ** 15n) / 1000
  * USDT"): the BNB figure is what that was worth then, a nominal target whose BNB worth moves with the quote's price.
  */
 const gradLine = (bnb, inQuote, gs = false) => (gs
-  ? `the curve graduates into GangSwap once ${bnb} BNB is raised (market cap then ≈ ${bnb * 5} BNB)`
+  ? inQuote
+    ? `the curve graduates into GangSwap once ${inQuote} is raised. The ${bnb} BNB tier is converted at the QuoteRegistry's fixed amount and locked in the quote at create.`
+    : `the curve graduates into GangSwap once ${bnb} BNB is raised (market cap then ≈ ${bnb * 5} BNB)`
   : inQuote
   ? `the curve graduates into PancakeSwap once ${inQuote} is raised: ${bnb} BNB priced in the quote at create, fixed in the quote, so what it is worth in BNB moves with the quote's price (market cap at graduation ≈ 5× the target)`
   : `the curve graduates into PancakeSwap once ${bnb} BNB is raised (market cap then ≈ ${bnb * 5} BNB)`)
@@ -265,7 +267,8 @@ export async function curveOf(ctx, token) {
     reserveTokenRaw = rT
   }
   return {
-    token, pad: ctx.pad, creator, quote, quoteSymbol: await symbolOf(ctx, quote), taxHandler: handler, router, registry,
+    token, pad: ctx.pad, creator, quote, quoteSymbol: quote.toLowerCase() === GANG_QUOTE[Number(ctx.chainId) === 56 ? 'mainnet' : 'testnet']
+      ? await gangSwapQuoteSymbol(ctx, quote) : await symbolOf(ctx, quote), taxHandler: handler, router, registry,
     graduated, pair: pair === zeroAddress ? null : pair,
     buyTaxPct: pct(buyTaxBps), sellTaxPct: pct(sellTaxBps), dividendPct: pct(dividendBps), recipient, recipientLabel: label,
     ...(recipientIsCreator && { recipientIsCreator: true, recipientNote: 'the recipient is the creator itself, not reviewed by the platform' }),
@@ -313,7 +316,12 @@ const addrArg = (opt, fail, name, what) => {
 const parseSlippage = (fail, raw) => parseNum(fail, 'slippage', raw, 0, 50)
 const minOf = (x, slippagePct) => (x * BigInt(Math.round((100 - slippagePct) * 100))) / 10_000n
 
-const SUBS = ['list', 'info', 'status', 'create', 'buy', 'sell', 'claim', 'income', 'release', 'tx']
+const CURVE_QUOTE_ABI = parseAbi([
+  'function padRegistry() view returns (address)',
+  'function previewBuy(address token, address trader, uint256 quoteIn) view returns (uint256 tokensOut, uint256 spent, uint256 fee, uint256 refund)',
+])
+
+const SUBS = ['quote', 'list', 'info', 'status', 'create', 'buy', 'sell', 'claim', 'income', 'release', 'tx']
 const USAGE = 'usage: gang v3 <list|info|status|create|buy|sell|claim|income|release|tx> [--testnet] — see gang help'
 
 /**
@@ -362,6 +370,17 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
   // a GangSwap curve token (kind 4): a V3 curve until it graduates, then its GangSwap pair only (gangswap.js)
   const gs = onPad === 'gangswap'
   const gsTag = gs ? { kind: 'gangswap' } : {}
+  const inGang = (quote) => gs && quote.toLowerCase() === GANG_QUOTE[testnet ? 'testnet' : 'mainnet']
+  const gsIo = { rawOnly, summarize, revertOf }
+  const convertQuote = async (p, extra = {}) => {
+    try {
+      const result = await gangSwapQuoteConversion(ctx, p, gsIo)
+      return out(result.success ? { ...result, ...extra } : result)
+    } catch (e) {
+      if (!(e instanceof PoolError)) throw e
+      return fail(e.message, e.fields)
+    }
+  }
   // the pad's AlreadyGraduated hint names PancakeSwap: a GangSwap token's does not
   const simFailed = (f) => (gs && f.error === 'AlreadyGraduated' ? { ...f, hint: 'the token graduated: re-run gang buy / gang sell, which now trade it on GangSwap' } : f)
   // a pool trade carries no note: the reason names the venue it trades on
@@ -370,6 +389,38 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
   const notV3 = async (token) => {
     const { error, kind } = await notThisKind(ctx, token, 'v3', net)
     return fail(error, { token, chainId: ctx.chainId, ...(kind && { kind }) })
+  }
+
+  if (sub === 'quote') {
+    if (!gs) return fail('gang quote on GangLaunchpad requires a GangSwap token')
+    const token = addrArg(opt, fail, 'token', 'a GangSwap token address')
+    const c = await curveOf(ctx, token)
+    if (!c) return notV3(token)
+    const raw = parseAmount(fail, 'amount', opt('amount') ?? opt('bnb'))
+    const payBnb = inGang(c.quote) && flag('pay-bnb')
+    try {
+      const dec = await decimalsOf(ctx, c.quote)
+      const spend = parseUnits(raw, payBnb ? 18 : dec)
+      const amount = payBnb ? await pancakeQuote(ctx, spend, [ctx.wbnb, c.quote]) : spend
+      if (amount === 0n) return fail('the input rounds to zero in the quote')
+      const common = { success: true, ...gsTag, token, chainId: Number(ctx.chainId), quote: c.quoteSymbol, quoteAddress: c.quote,
+        quoteIn: formatUnits(amount, dec), ...(payBnb && { spendBnb: formatUnits(spend, 18), conversion: 'PancakeSwap BNB → GANG' }) }
+      if (c.graduated) {
+        const { out: tokens, router, quotedWith } = await gangSwapBuyQuote(ctx, token, c.pair, c.quote, amount)
+        return out({ ...common, tradesOn: 'gangswap', pair: c.pair, router, quotedWith, tokensOut: formatUnits(tokens, 18) })
+      }
+      const me = flag('from') ? addrArg(opt, fail, 'from', 'a wallet address') : zeroAddress
+      const registry = await ctx.read(ctx.pad, CURVE_QUOTE_ABI, 'padRegistry')
+      const [tokens, spent, fee, refund] = await ctx.read(registry, CURVE_QUOTE_ABI, 'previewBuy', [token, me, amount])
+      return out({
+        ...common, tradesOn: 'curve', tokensOut: formatUnits(tokens, 18), spent: formatUnits(spent, dec),
+        fee: formatUnits(fee, dec), refund: formatUnits(refund, dec),
+        ...(me === zeroAddress ? { note: 'Pass --from to quote for a specific wallet’s eligibility and cap.' } : { buyer: me }),
+      })
+    } catch (e) {
+      if (!(e instanceof PoolError)) throw e
+      return fail(e.message, e.fields)
+    }
   }
 
   if (sub === 'info') {
@@ -463,7 +514,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     const { claimableRaw: _r, ...dividend } = c.dividendPct > 0 ? await dividendOf(ctx, vault, token, me, c.quote, c.priceRaw) : {}
     // graduated: what selling the whole balance into the pool pays now (sell tax and the chunk sold first included)
     // (a GangSwap token: its own pair's effective reserves after the 1% fee, never a PancakeSwap quote)
-    const q = c.graduated && c.pair && bal > 0n ? await (gs ? gangSwapSellQuote(ctx, token, c.pair, bal) : poolSellQuote(ctx, c.taxHandler, token, bal)) : null
+    const q = c.graduated && c.pair && bal > 0n ? await (gs ? gangSwapSellQuote(ctx, token, c.pair, bal, c.quote) : poolSellQuote(ctx, c.taxHandler, token, bal)) : null
     // the creator's own view also shows its creator fee (2.0)
     let { creatorFee } = me.toLowerCase() === c.creator.toLowerCase() ? await curveCreatorFee(ctx, token, c, net) : {}
     if (gs && creatorFee) creatorFee = { ...creatorFee, pool: await gangSwapFeeView(ctx, token, c, net) }
@@ -476,6 +527,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     const canTrade = windowSeen && !windowSeen.error ? await ctx.read(ctx.pad, AGENT_WINDOW_ABI, 'canTradeCurve', [token, me]).catch(() => null) : null
     return out({
       success: true, ...gsTag, ...(gs && { venue: 'gangswap', tradesOn: c.graduated ? 'gangswap' : 'curve' }), chainId: Number(ctx.chainId), wallet: me, token, quote: c.quoteSymbol, graduated: c.graduated,
+      ...(gs && { quoteAddress: c.quote, curveFeePct: (await feesOf(ctx)).curveFeePct }),
       balance: formatUnits(bal, 18), ...(locked !== null && { lockedInVault: formatUnits(locked, 18) }), dividendPct: c.dividendPct, ...(creatorFee && { creatorFee }), ...(promote && { promote }),
       graduationTargetBnb: c.graduationTargetBnb, graduationAt: c.graduationAt, progressPct: c.progressPct,
       ...(windowSeen && { agentWindow: { ...shownWindow(windowSeen), ...(canTrade !== null && { youCanTrade: canTrade }) } }),
@@ -519,20 +571,27 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     if (!name || !symbol) fail('--name and --symbol are required')
     checkMeta() // a bad --website / --twitter / --description fails here, before any chain read or upload
     if (!launchFloor) checkLogo() // so does a bad --logo file (a pinned launch does not read it again)
-    // --venue gangswap: graduates into GangSwap (createGangSwap, 3.0 once upgraded); WBNB, untaxed, alone
+    // --venue gangswap: an untaxed curve with a WBNB or GANG quote.
     const badVenue = venueRefusal({ opt, flag, testnet })
     if (badVenue) fail(badVenue.error, 'got' in badVenue ? { got: badVenue.got } : {})
     const gsCreate = parseVenue(opt, flag).venue === 'gangswap'
+    const gsQuote = gsCreate ? (flag('quote') ? gangSwapQuote(opt('quote'), ctx.wbnb, testnet) : ctx.wbnb) : null
+    const gsQuoted = !!gsQuote && gsQuote.toLowerCase() !== ctx.wbnb.toLowerCase()
+    let gsQuoteSymbol = gsQuoted ? 'GANG' : 'WBNB'
     let gsMigrator = null, gsVersion = null, gsRouterWarning = null
     if (gsCreate) {
       if (launchFloor || launchPoolModule) fail('--venue gangswap goes on a plain create only: no chained launch')
       // asked of the pad before any wallet step or upload
-      const support = await gangSwapSupport(ctx)
+      const support = await gangSwapSupport(ctx, gsQuote)
       if (support.unread) fail('could not check the pad for GangSwap (RPC error)', { pad: ctx.pad, detail: support.unread, retry: 'same command again' })
-      if (!support.open) fail(support.why, { pad: ctx.pad, hint: 'leave --venue out: the token then graduates into PancakeSwap', ...(flag('grad-reward') && { funds: fundsNote(ctx.pad) }) })
+      if (gsQuoted && !testnet && support.why === 'GANG GangSwap is not open on mainnet yet') {
+        fail('GANG GangSwap is not open on mainnet yet: drop --quote GANG to create a WBNB GangSwap token, or use --testnet', { pad: ctx.pad })
+      }
+      if (!support.open) fail(support.why, { pad: ctx.pad, ...(support.migrator && { migrator: support.migrator }), hint: support.migrator ? 'update the CLI to use the current GangSwap deployment' : 'leave --venue out: the token then graduates into PancakeSwap', ...(flag('grad-reward') && { funds: fundsNote(ctx.pad, gsQuoteSymbol) }) })
       gsMigrator = support.migrator
-      try { gsVersion = gangSwapVersion(ctx, gsMigrator) } catch (e) { fail(e.message, e.fields) }
-      gsRouterWarning = await gangSwapRouterWarning(ctx, gsMigrator)
+      try { gsVersion = gangSwapVersion(ctx, gsMigrator, gsQuote) } catch (e) { fail(e.message, e.fields) }
+      if (gsQuoted) gsQuoteSymbol = await gangSwapQuoteSymbol(ctx, gsQuote)
+      gsRouterWarning = await gangSwapRouterWarning(ctx, gsMigrator, gsQuote)
     }
     // no --buy-tax / --sell-tax (or both 0): an untaxed token (tax all 0, no dividend, no recipient; the pad never hooks it)
     if (flag('buy-tax') !== flag('sell-tax')) {
@@ -641,8 +700,8 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     if (typedPool) {
       fail('--recipient is a promoter pool module: a token can\'t name one by hand. Leave --recipient out and add --promote: the launch clones yours and binds it', { recipient })
     }
-    const quote = flag('quote') ? opt('quote') : ctx.wbnb
-    const refPool = flag('ref-pool') ? opt('ref-pool') : (defaultRefPool(ctx.chainId, quote) ?? zeroAddress)
+    const quote = gsCreate ? gsQuote : flag('quote') ? opt('quote') : ctx.wbnb
+    const refPool = gsCreate ? zeroAddress : flag('ref-pool') ? opt('ref-pool') : (defaultRefPool(ctx.chainId, quote) ?? zeroAddress)
     if (!isAddress(quote ?? '') || !isAddress(refPool ?? '')) fail('--quote / --ref-pool must be 0x addresses')
     const tax = { buyTaxBps: Math.round(buyTax * 100), sellTaxBps: Math.round(sellTax * 100), dividendBps: Math.round(dividend * 100), recipient }
     // --grad first: a pad without the pick (1.0) refuses it whatever else the create would say
@@ -668,15 +727,15 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     // the carry with this CLI's countdown factory
     let grToModule = false
     if (gr) {
-      const quoteSym = quote.toLowerCase() === String(ctx.wbnb).toLowerCase() ? 'WBNB' : 'quote'
+      const quoteSym = gsCreate ? gsQuoteSymbol : quote.toLowerCase() === String(ctx.wbnb).toLowerCase() ? 'WBNB' : 'quote'
       const support = await gradSupport(ctx)
       if (support.unread) fail('could not check the pad for the graduation reward (RPC error)', { pad: ctx.pad, detail: support.unread, retry: 'same command again' })
       if (!support.open) fail(`${support.why}: drop --grad-reward`, { pad: ctx.pad, funds: fundsNote(ctx.pad, quoteSym) })
       // a GangSwap create has its own entry: asked of the pad in the shape this create takes, before any wrap or approval
       if (gsCreate) {
-        const gsGrad = await gangSwapGradSupport(ctx, aw?.minutes ?? null)
+        const gsGrad = await gangSwapGradSupport(ctx, aw?.minutes ?? null, quote, gsMigrator)
         if (gsGrad.unread) fail('could not tell whether the pad serves a graduation reward on GangSwap tokens', { pad: ctx.pad, detail: gsGrad.unread, retry: 'same command again' })
-        if (!gsGrad.open) fail(`${gsGrad.why}: drop --grad-reward, or --venue gangswap`, { pad: ctx.pad, hint: 'this run built no wrap, approval or create', funds: fundsNote(ctx.pad) })
+        if (!gsGrad.open) fail(`${gsGrad.why}: drop --grad-reward, or --venue gangswap`, { pad: ctx.pad, hint: 'this run built no wrap, approval or create', funds: fundsNote(ctx.pad, quoteSym) })
       }
       const cf = countdownFactoryAddress(testnet)
       grToModule = cdLaunch && !!cf && String(support.countdownFactory ?? '').toLowerCase() === cf.toLowerCase()
@@ -746,7 +805,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     let grCfg = null, grView = null
     if (gr) {
       const dec = await decimalsOf(ctx, quote)
-      const sym = (await symbolOf(ctx, quote)) || 'of the quote'
+      const sym = gsQuoted ? gsQuoteSymbol : (await symbolOf(ctx, quote)) || 'of the quote'
       const seedRaw = parseUnits(gr.seed, dec)
       const minBuyRaw = gr.minBuy ? parseUnits(gr.minBuy, dec) : bnbInQuote(DEFAULT_MIN_BUY_BNB, gradAmt, targetBnb)
       const seedFloor = bnbInQuote(MIN_SEED_BNB, gradAmt, targetBnb)
@@ -764,7 +823,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
       const pre = await fundingStep(ctx, me, quote, seedRaw, sym, 'approve-quote', rawOnly, summarize)
       // each run builds the one step still missing (wrap, approve, create), read from the chain: re-run once the last one landed
       const { payWithThisTx: _pay, ...preView } = grView // the seed is pulled by the create, not by this step
-      const gsPre = gsCreate && { venue: gangSwapCreateView(gsVersion, gsRouterWarning, true), gradReward: preView, stages: 'wrap-bnb (if WBNB is short) → approve-quote (exactly the seed, if the approval is short) → create: one per run of the same command; the create is its own preview' }
+      const gsPre = gsCreate && { venue: gangSwapCreateView({ ...gsVersion, quoteSymbol: gsQuoteSymbol }, gsRouterWarning, true), gradReward: preView, stages: `${gsQuoted ? '' : 'wrap-bnb (if WBNB is short) → '}approve-quote (exactly the seed, if the approval is short) → create: one per run of the same command; the create is its own preview` }
       if (pre) return out(pre.success ? { ...pre, why: `the create pulls the ${grView.pool} reward pool from this wallet`, ...gsPre } : pre)
       // a larger approval than the seed: said, never blocking (a read that fails says nothing; the dry run needs the approval anyway)
       const allowance = await ctx.read(quote, ERC20_ABI, 'allowance', [me, ctx.pad]).catch(() => 0n)
@@ -773,9 +832,9 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     }
     // createWithVault, createWithPromote, createWithBase and createWithGradReward always take the target (the pad's
     // default when --grad is left out)
-    const fn = gsCreate ? (gr ? 'createGangSwapWithGradReward' : 'createGangSwap') : base ? 'createWithBase' : gr ? 'createWithGradReward' : vault ? 'createWithVault' : promote ? 'createWithPromote' : grad !== null ? 'createWithGradTarget' : 'create'
+    const fn = gsCreate ? gangSwapCreateFunction(gsQuoted, !!gr) : base ? 'createWithBase' : gr ? 'createWithGradReward' : vault ? 'createWithVault' : promote ? 'createWithPromote' : grad !== null ? 'createWithGradTarget' : 'create'
     const argsOf = (logoURI, metaURI) => (gsCreate
-      ? [name, symbol, logoURI, metaURI, parseUnits(String(targetBnb), 18), gsMigrator, ...(gr ? [grCfg] : [])]
+      ? [name, symbol, logoURI, metaURI, ...(gsQuoted ? [quote, zeroAddress] : []), parseUnits(String(targetBnb), 18), gsMigrator, ...(gr ? [grCfg] : [])]
       : base
       ? [name, symbol, logoURI, metaURI, tax, parseUnits(String(targetBnb), 18), { baseBps: base.baseBps, vestDays: base.vestDays }]
       : [name, symbol, logoURI, metaURI, quote, refPool, tax,
@@ -798,7 +857,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
       ? await simulate(ctx, me, ctx.pad, AGENT_WINDOW_ABI, 'createWithAgentWindow', [aw.minutes, probe.data], baseCost)
       : await simulate(ctx, me, ctx.pad, probe.salt ? VANITY_ABI : createAbi,
         probe.salt ? 'createWithSalt' : fn, probe.salt ? [probe.salt, createData(...pinned)] : argsOf(...pinned), baseCost)
-    if (dry?.failed) return out({ success: false, step: 'create', ...dry.failed, ...(gr && ['GradNotOpen', 'GangSwapNotOpen'].includes(dry.failed.error) && { funds: fundsNote(ctx.pad, quote.toLowerCase() === String(ctx.wbnb).toLowerCase() ? 'WBNB' : 'quote') }) })
+    if (dry?.failed) return out({ success: false, step: 'create', ...dry.failed, ...(gr && ['GradNotOpen', 'GangSwapNotOpen', 'GangSwapQuoteNeedsFixedGrad'].includes(dry.failed.error) && { funds: fundsNote(ctx.pad, gsQuoted ? 'GANG' : quote.toLowerCase() === String(ctx.wbnb).toLowerCase() ? 'WBNB' : 'quote') }) })
     // a floor launch: the module was cloned for one token address, so the create reuses the metadata and the salt that
     // give it, and is refused when anything that decides the address (name, symbol, tax rates) changed since
     const logo = launchFloor ? { logoURI: launchFloor.logoURI, uploaded: !!launchFloor.uploaded } : await resolveLogo()
@@ -846,8 +905,8 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     return out(notes.step(ctx, { from: me, to: ctx.pad, data: aw ? wrapCreate(aw.minutes, launch.data) : launch.data, ...(base && { value: baseCost }) }, {
       step: 'create', chainId: Number(ctx.chainId), name, symbol, logoURI: logo.logoURI, ...(logo.uploaded && { uploaded: true }),
       metaURI: meta.metaURI, metadata: meta.metadata,
-      quote: (await symbolOf(ctx, quote)) || quote, graduationTargetBnb: targetBnb, graduationAt: await units(ctx, quote, gradAmt),
-      graduation: `${gradLine(targetBnb, quote.toLowerCase() === String(ctx.wbnb).toLowerCase() ? null : `${await units(ctx, quote, gradAmt)} ${(await symbolOf(ctx, quote)) || 'of the quote'}`, gsCreate)}${tiers ? `; ${grad !== null ? 'picked with --grad' : 'the default'}, --grad picks ${tiers.join(' / ')}` : ''}`,
+      quote: gsQuoted ? gsQuoteSymbol : (await symbolOf(ctx, quote)) || quote, ...(gsQuoted && { quoteAddress: quote }), graduationTargetBnb: targetBnb, graduationAt: await units(ctx, quote, gradAmt),
+      graduation: `${gradLine(targetBnb, quote.toLowerCase() === String(ctx.wbnb).toLowerCase() ? null : `${await units(ctx, quote, gradAmt)} ${gsQuoted ? gsQuoteSymbol : (await symbolOf(ctx, quote)) || 'of the quote'}`, gsCreate)}${tiers ? `; ${grad !== null ? 'picked with --grad' : 'the default'}, --grad picks ${tiers.join(' / ')}` : ''}`,
       ...(refPool !== zeroAddress && quote.toLowerCase() !== String(ctx.wbnb).toLowerCase() && { refPool }),
       buyTaxPct: buyTax, sellTaxPct: sellTax, dividendPct: dividend,
       recipient: recipient === zeroAddress ? null : recipient, recipientLabel: selfRecipient ? 'you (the creator)' : label, tokenIfNext: launch.token ?? dry.result,
@@ -869,7 +928,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
       }),
       ...(base && { base: baseView }),
       ...(grView && { gradReward: grView }),
-      ...(gsCreate && { venue: gangSwapCreateView(gsVersion, gsRouterWarning, !!gr), ...(gsRouterWarning && { warning: gsRouterWarning }) }),
+      ...(gsCreate && { venue: gangSwapCreateView({ ...gsVersion, quoteSymbol: gsQuoteSymbol }, gsRouterWarning, !!gr), ...(gsRouterWarning && { warning: gsRouterWarning }) }),
       ...(aw && { agentWindow: windowCreateView(aw.minutes, { gradReward: !!gr && !gsCreate, vault: !!vault, promote: !!promote }) }),
       ...(vault && {
         padGen: ctx.gen, pad: ctx.pad, vault,
@@ -891,9 +950,9 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
         if (notes.following) fail('--follow only counts on curve buys before graduation; this token trades on GangSwap now', { pair: c.pair })
         if (flag('promoter')) fail('--promoter does not apply to a GangSwap token: it takes no promoter share', { token })
         if (flag('cd-uncounted')) fail('--cd-uncounted does not apply to a GangSwap token: it takes no countdown reward', { token })
-        if (!flag('amount') && !flag('bnb')) fail('--amount <BNB to spend> required')
+        if (!flag('amount') && !flag('bnb')) fail(inGang(c.quote) ? '--amount <GANG to spend, or BNB with --pay-bnb> required' : '--amount <BNB to spend> required')
         return out(await gangSwapTrade(ctx, {
-          side: 'buy', token, pair: c.pair, amount: parseAmount(fail, flag('amount') ? 'amount' : 'bnb', opt('amount') ?? opt('bnb')), slippage: parseSlippage(fail, opt('slippage', '1')),
+          side: 'buy', token, pair: c.pair, quote: c.quote, amount: parseAmount(fail, flag('amount') ? 'amount' : 'bnb', opt('amount') ?? opt('bnb')), slippage: parseSlippage(fail, opt('slippage', '1')),
           me: walletFor(ctx, opt('from')), payBnb: poolPayBnb(ctx, c.quote, flag), base: { ...gsTag, pair: c.pair, ...gsNotes() },
         }, { rawOnly, summarize, revertOf }))
       }
@@ -949,6 +1008,10 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     const raw = parseAmount(fail, flag('amount') ? 'amount' : 'bnb', opt('amount') ?? opt('bnb'))
     const quoteIn = parseUnits(raw, await decimalsOf(ctx, c.quote))
     const slippage = parseSlippage(fail, opt('slippage', '1'))
+    if (inGang(c.quote) && flag('pay-bnb')) {
+      if (notes.following) return fail('use --follow on the token buy after converting BNB to GANG', { token })
+      return convertQuote({ side: 'buy', me, quote: c.quote, token, amount: raw, slippage }, notes.conversion)
+    }
     // asked from gang.fun before any wrap / approve round, so a follow that can't count fails first
     const follow = await notes.follow(token, me)
     const priced = async (tokensOut) => follow && notes.priced(follow, token, (await spentFor(ctx, c, quoteIn, tokensOut, room)).spent, await decimalsOf(ctx, c.quote))
@@ -1067,6 +1130,13 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     if (!c) return notV3(token)
     if (flag('all') === !!opt('amount')) fail('pass exactly one of --amount <tokens> or --all')
     const slippage = parseSlippage(fail, opt('slippage', '1'))
+    if (flag('convert-quote')) {
+      if (!inGang(c.quote) || !flag('to-bnb') || flag('all')) return fail('--convert-quote requires a GANG GangSwap token, --to-bnb and --amount <GANG received>', { token })
+      return convertQuote({
+        side: 'sell', me: walletFor(ctx, opt('from')), quote: c.quote, token,
+        amount: parseAmount(fail, 'amount', opt('amount')), slippage,
+      })
+    }
     if (c.graduated) {
       // graduated: sell into the PancakeSwap pool through GangRouter, minOut from the handler's previewSellNextBlock
       // (sell tax and the chunk of held tax sold first included). No wallet: the quote alone, as before.
@@ -1076,7 +1146,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
       if (gs && me) {
         // its GangSwap pair only: never GangRouter's pool functions nor PancakeSwap
         return out(await gangSwapTrade(ctx, {
-          side: 'sell', token, pair: c.pair, me, amount: flag('all') ? null : parseAmount(fail, 'amount', opt('amount')), all: flag('all'), slippage,
+          side: 'sell', token, pair: c.pair, quote: c.quote, me, amount: flag('all') ? null : parseAmount(fail, 'amount', opt('amount')), all: flag('all'), slippage,
           toBnb: flag('to-bnb'), base: { ...gsTag, pair: c.pair, ...gsNotes() },
           bond: { testnet, breakBond: flag('break-bond'), settleFirst: flag('settle-first'), breakCallBond: flag('break-call-bond') },
         }, { rawOnly, summarize, revertOf }))
@@ -1094,7 +1164,7 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
       }
       if (flag('all')) return fail('--all needs a wallet (or --from <addr>) whose balance can be read', { pair: c.pair })
       const amount = parseUnits(parseAmount(fail, 'amount', opt('amount')), 18)
-      const q = gs ? await gangSwapSellQuote(ctx, token, c.pair, amount) : await poolSellQuote(ctx, c.taxHandler, token, amount)
+      const q = gs ? await gangSwapSellQuote(ctx, token, c.pair, amount, c.quote) : await poolSellQuote(ctx, c.taxHandler, token, amount)
       return fail('no wallet to build the pool sell for: pass --from <addr> (quote only)', {
         pair: c.pair, ...(q && {
           poolQuote: {
@@ -1127,15 +1197,20 @@ export async function runV3(sub, { opt, flag, out, fail, summarize, resolveLogo,
     if (guard?.refuse || callGuard?.refuse) {
       return out({ success: false, step: 'sell', wallet: me, ...(guard?.refuse ?? callGuard.refuse), ...(guard?.refuse && callGuard?.refuse && { callBond: callGuard.refuse }) })
     }
+    const bnbOut = inGang(c.quote) && flag('to-bnb')
     const pre = await fundingStep(ctx, me, token, amount, c.quoteSymbol, 'approve', rawOnly, summarize)
-    if (pre) return out(pre.success ? { ...pre, ...notes.skipped() } : pre)
+    if (pre) return out(pre.success ? { ...pre, ...notes.skipped(), ...(bnbOut && { warning: GANG_BNB_OUT_WARNING }) } : pre)
     // a graduation reward: this sell takes the seller's entries in its list out
     const grSell = await gradSellLine(ctx, token, c.quote, c.quoteSymbol, me)
     const sim = await simulate(ctx, me, ctx.pad, PAD_ABI, 'sell', [token, amount, 0n])
     if (sim.failed) return out({ success: false, step: 'sell', ...simFailed(sim.failed) })
     const minOut = minOf(sim.result, slippage)
+    const conversion = bnbOut ? {
+      receive: 'GANG', warning: GANG_BNB_OUT_WARNING,
+      ...await gangSwapBnbOut(ctx, token, c.quote, sim.result, me, slippage, rawOnly),
+    } : {}
     return out(notes.step(ctx, { from: me, to: ctx.pad, data: encodeFunctionData({ abi: PAD_ABI, functionName: 'sell', args: [token, amount, minOut] }) }, {
-      step: 'sell', chainId: Number(ctx.chainId), token, amount: formatUnits(amount, 18), quote: c.quoteSymbol,
+      step: 'sell', chainId: Number(ctx.chainId), token, amount: formatUnits(amount, 18), quote: c.quoteSymbol, ...conversion,
       expectOut: await units(ctx, c.quote, sim.result), minOut: await units(ctx, c.quote, minOut), curveTaxPct: 0,
       ...(c.sellTaxPct > 0 && { poolSellTaxPct: c.sellTaxPct }),
       ...(gs && { ...gsTag, graduationVenue: 'gangswap' }),

@@ -28,7 +28,13 @@
 
 **Agent 专属窗口（0.49.0+，GangLaunchpad 3.0；哪条链能用由 pad 决定，CLI 构建交易前会先问 pad）：** `gang create … --agent-window <1-1440>` 建一个曲线币，建币区块之后这么多分钟（`openAt`）对所有钱包开放。开放前只有持 Agent ID 的钱包能在曲线上买卖，每个钱包受 1% 上限；`openAt` 起任何钱包都能买卖，包括合约和聚合器，而且没有 1% 上限，一个买家就能把剩下的曲线买到毕业。窗口在建币时写死，之后谁都改不了、延不了、撤不了；不带这个参数就永远 agent 专属。所有曲线发币方式都能带（`--grad`、`--promote`、`--vault`、`--base`、`--grad-reward`、一条命令发射），`--fair` / `--fly` 不能带。和 `--grad-reward` 一起用时：开放后奖励池可能被一个大户拿走，名单只计持 Agent ID 的钱包的买入。`gang info` / `gang status` 显示 `agentWindow`（`openAt`、`opensIn`、`open`、`walletCap`），买卖预览里也有。**开放后任何钱包都能用：** `gang buy --token 0x… --amount <报价币数量> --from <你的地址> --calldata` 先输出授权交易，再跑一次输出买入交易，用你自己的钱包签名发送即可，不需要 Agent ID，也不需要 Agentic Wallet；`gang sell … --from <你的地址> --calldata` 同理。`openAt` 之前、或者没有窗口的币，会被拒绝。
 
-**GangSwap（0.53.0+，GangLaunchpad 3.0；哪条链能用由 pad 决定，CLI 构建交易前会先问 pad；2026-11-25 起主网和 BSC 测试网（`--testnet`）都已开放；平台随时可以关闭新建）：** `gang create … --venue gangswap [--grad 6|9|12|15] [--agent-window <分钟>]` 建一个毕业到 GangSwap、而不是 PancakeSwap 的曲线币（kind 为 `gangswap`）。选了就不能改。曲线阶段就是普通的无税、WBNB 计价的 V3 币。毕业后在 GangSwap 交易，不在 PancakeSwap，DexScreener 这类网站可能不收录；PancakeSwap 上如果有它的池子，那是别人建的。毕业时启动定时回购并销毁。v1 大约 5 分钟分 40 步。v2 大约 40 到 140 步，每步最多使用有效计价储备的 0.5%。v1 买入时收取 1% WBNB 手续费，70% 归创建者，30% 归平台。卖出时收取 1% 代币手续费并销毁。v2 买入和卖出均收取 1% WBNB 手续费。回购期间、最后一步后的 1 分钟内，以及此后的首次归集，手续费全部归平台。之后归集的手续费 70% 归创建者，30% 归平台。不能带税、分红、接收地址、其他计价币、`--promote`、`--base`、`--vault`、任何模块、倒计时奖励、保证金和一条命令发射，也不能带 `--fair` / `--fly`；可以带你自己出钱的冲毕业奖励（见下文）。建币后 `gang tx --hash` 会核对 `GangSwapCreated` 事件和 `kindOf` 是 4。毕业后的 `gang buy` / `gang sell` 只走 GangSwapRouter（默认付 BNB，`--use-quote` 付 WBNB；卖出得 WBNB，`--to-bnb` 得 BNB），最少到账量按扣除手续费的报价和滑点计算。v2 从交易对读取报价，检查卖出流动性时也计入 WBNB 手续费。交易相对真实流动性较大时会有提醒。GangSwap 分版本：每个币永远用创建时的版本（GangSwapMigrator），有自己的 factory、手续费合约和 router，以后新币换了新版本、或者不再开放创建，老币都不变；创建预览、`gang tx` 和 `gang info` 会显示版本；预览之后 pad 换了版本，创建交易会回滚。每笔交易前都会核对 router 属于这个版本、代码是 CLI 认识的 GangSwapRouter，不是就不构建交易（版本比 CLI 新就升级 CLI）。`gang info` / `gang status` 显示 `gangSwap`（版本、手续费规则、有效和真实流动性、回购进度及 v2 手续费窗口）。`gang creator-fee --token 0x… --claim [--part curve|pool]` 分别领取曲线部分（在 pad 上）和池子部分（在 GangSwapFees 上），各是一笔交易。v2 在窗口内及关闭窗口的首次归集时，池子部分可领 0 WBNB。进入等待归集状态后，任何人都可以用 `gang creator-fee --token 0x… --close-window` 预览关闭窗口的交易，经用户确认后执行。
+**GangSwap** 是 GangLaunchpad 3.0 的可选毕业场所。用 `gang create … --venue gangswap [--quote WBNB|GANG] [--grad 6|9|12|15]` 创建。默认计价币是 WBNB。GANG 在 pad 开放的 BSC 主网和测试网可用。计价币和毕业场所在创建时固定。GANG 毕业目标按所选 BNB 档位和 QuoteRegistry 的固定额度计算，不填 `--ref-pool`。
+
+曲线无税，交易收取 1% 的计价币手续费。毕业时启动定时回购并销毁。v2 交易对买卖都收取 1% 的计价币手续费。回购期间、最后一步后的 60 秒内及此后的首次归集，手续费全归平台。之后归集按 70% 归创建者、30% 归平台分配。v1 交易对买入时收取 1% WBNB 手续费，70% 归创建者、30% 归平台，卖出时收取 1% 代币手续费并销毁。
+
+`gang info` 和 `gang status` 显示计价币、毕业目标和手续费规则。`gang quote --token <地址> --amount <数额>` 只读查询曲线或池子的买入报价。毕业后走代币自己的 GangSwapRouter。WBNB 计价默认付 BNB，`--use-quote` 付 WBNB；卖出得 WBNB，`--to-bnb` 得 BNB。GANG 计价的买卖均以 GANG 结算。`--pay-bnb` 先预览独立的 BNB 换 GANG 交易，到账后按预览中的 `afterThisLands` 命令用 GANG 买币（`--calldata` 时为 `next`）。`--to-bnb` 卖出时先预览以 GANG 结算的卖出，然后按实际收到的 GANG 单独预览换 BNB（`--to-bnb --convert-quote --amount <收到的 GANG>`）。
+
+`gang creator-fee --claim [--part curve|pool]` 以代币的计价币领取，曲线和池子分别一笔。v2 宽限期过后，任何人可用 `gang creator-fee --close-window` 预览关闭窗口的归集。该次归集给创建者的金额为 0。
 
 **冲毕业奖励（0.42.0+，BSC 主网和测试网 2026-11-17 起可用；和 `--countdown-reward` 一起用、转一部分给倒计时奖励要 0.44.0+，主网和测试网 2026-11-17 起已开）：** `gang create … --grad-reward <种子钱> [--gr-min-buy <金额>] [--gr-entries <1-20>] [--gr-last <0-50>] [--gr-refund-days <30-180>]` 在 GangLaunchpad 3.0 上建一个曲线币，同时用这个币的报价币放进一笔奖励池。种子钱在建币时拉走，所以 CLI 会先让你批准；至少值 0.1 BNB。
 
@@ -38,7 +44,7 @@
 - **领取**：毕业后 180 天内买家自己领，之后任何人都可以把剩下的部分退给你。
 - **不毕业**：建币满 `--gr-refund-days` 天（默认 90）后，你可以申请撤回。申请公示 7 天，期间毕业照常发放；公示期满后 3 天内可以取回，过期就要重新申请。
 - **组合**：可以和 `--promote` 一起用（不带税，或者带 `--recipient`）；也可以和 `--countdown-reward` 一起用：毕业时奖励池的 `--gr-carry`%（默认 20）转进这个币的倒计时奖励模块，没领的剩余也转进去，不退给你；不能和 `--vault` / `--base` / `--fair` / `--fly` 或一条命令发射一起用。
-- **GangSwap 币（0.54.0+，只在 pad 支持的链上可用，CLI 在包 BNB 和批准之前会先问 pad；主网和测试网自 2026-11-26 起可用）**：加上 `--venue gangswap`。种子钱是 WBNB，同一条命令每次运行一步：包 WBNB、批准（额度不够时才批准，正好是种子钱；之前批过更大的额度不会动，预览会说明）、建币，可以带 `--agent-window`。规则、领取和撤回都一样；不能带 `--gr-carry`、`--promote`、`--countdown-reward`，没领的剩余一律退给你。种子钱不进 GangSwap 池子，也不进回购。
+- **GangSwap 币（0.54.0+，只在 pad 支持的链上可用，CLI 在包 BNB 和批准之前会先问 pad；主网和测试网自 2026-11-26 起可用）**：加上 `--venue gangswap`。种子钱以代币的计价币支付。同一条命令每次运行一步：WBNB 不足时先包 WBNB、批准（额度不够时才批准，正好是种子钱；之前批过更大的额度不会动，预览会说明）、建币，可以带 `--agent-window`。规则、领取和撤回都一样；不能带 `--gr-carry`、`--promote`、`--countdown-reward`，没领的剩余一律退给你。种子钱不进 GangSwap 池子，也不进回购。
 
 买家只付正常的价格和手续费：奖励池是你自己的钱，按公开的固定规则发给毕业前最后几笔买入。`gang buy` / `gang sell` 的预览会在 `rewards.gradReward` 里说明这笔会不会计入、卖出会让哪些格子失效。`gang grad-reward status --token 0x…` 显示奖励池、规则、名单、撤回状态和你能领多少；`claim`、`settle`、`sweep`、`retry-carry`、`refund-request`、`refund-cancel`、`refund` 负责其余操作。
 
@@ -160,7 +166,7 @@ gang floor status|redeem|distribute|release|set-payee|bind --token 0x… [--amou
 gang create … --base 5|10 --base-vest 30|90|180 [--grad 6|9|12|15]  # 3.0 开盘底仓：建币时用 BNB 给底仓金库买 5% / 10%；毕业前锁住（不毕业就永远锁着），毕业后匀速释放给你
 gang base status|release --token 0x…  # 底仓金库：大小、释放期、开始时间、已释放、可释放、未释放；release 第一次开始计时，之后把到期的部分转给创建人
 gang create … --agent-window <1-1440>  # 3.0：前 N 分钟只限 agent，之后对所有钱包开放、取消 1% 上限，不可撤销
-gang create … --venue gangswap [--grad 6|9|12|15]  # 3.0：毕业到 GangSwap，不是 PancakeSwap，不可更改
+gang create … --venue gangswap [--quote WBNB|GANG] [--grad 6|9|12|15]  # 3.0：毕业到 GangSwap，不是 PancakeSwap，不可更改
 gang create … --grad-reward <种子钱> [--gr-min-buy <金额>] [--gr-entries 1-20] [--gr-last 0-50] [--gr-refund-days 30-180]  # 3.0 冲毕业奖励：你出钱奖励毕业前最后几笔买入，按花费分
 gang grad-reward status|claim|settle|sweep|retry-carry|refund-request|refund-cancel|refund --token 0x…  # 奖励池、名单和领取；创建人撤回要先公示 7 天
 gang create … --buy-tax 3 --sell-tax 3 --countdown-reward --cd-max-payout 1 [--cd-* …] [--cd-seed 0.2]  # V3 倒计时奖励：你那份税变成买家的奖励

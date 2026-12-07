@@ -207,7 +207,7 @@ export async function creatorFeeList(ctx, creator) {
         if (c[6] && gradKinds[i] && gradKinds[i].status !== 'success') unread++
         if (c[6] && Number(gradKinds[i]?.result ?? 0) === GANGSWAP_KIND) {
           // ctx on this pad only for the GangSwap set's addresses
-          pool = await gangSwapFeeOf((gsCtx ??= { ...ctx, pad: g.pad }), t, c[10]).catch(() => null)
+          pool = await gangSwapFeeOf((gsCtx ??= { ...ctx, pad: g.pad }), t, c[10], c[1]).catch(() => null)
           if (!pool) unread++
         }
         tokens.push({
@@ -280,7 +280,7 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
   const symbol = await ctx.read(token, SYMBOL_ABI, 'symbol').catch(() => null)
   const gs = kind === 'gangswap'
   const pair = c[10]
-  const pool = gs ? await gangSwapFeeView(ctx, token, { graduated, pair }, net) : null
+  const pool = gs ? await gangSwapFeeView(ctx, token, { graduated, pair, quote }, net) : null
   if (closeWindow) {
     if (pool?.error) return fail(pool.error, { token, retry: 'same command again' })
     if (pool?.version !== 'v2' || !graduated) return fail('--close-window requires a graduated GangSwap v2 token', { token })
@@ -301,8 +301,8 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
     const data = encodeFunctionData({ abi: GANGSWAP_FEES_ABI, functionName: 'collect', args })
     return out(step(ctx, { from, to: contract, data }, {
       step: 'close-gangswap-window', chainId, token, symbol, kind, pair, contract, version: 'v2', feeWindow,
-      collected: formatUnits(result, 18), toCreator: '0', quote: 'WBNB',
-      note: 'The closing collection allocates the accrued fees to the platform and pays the creator 0 WBNB. If someone closes the window first, this call collects at the 70% creator and 30% platform split.',
+      collected: formatUnits(result, 18), toCreator: '0', quote: pool.quote,
+      note: `The closing collection allocates the accrued fees to the platform and pays the creator 0 ${pool.quote}. If someone closes the window first, this call collects at the 70% creator and 30% platform split.`,
     }, rawOnly, summarize))
   }
   const view = await curveCreatorFee(ctx, token, { creator, quote }, net)
@@ -325,7 +325,7 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
   // a pool part that could not be read is never taken for "nothing there"
   if (gs && pool.error && part !== 'curve' && !curveDue) return fail(pool.error, { token, retry: 'same command again' })
   if (!curveDue && !poolDue) {
-    if (emptyWindow) return out({ success: true, ...base, part: 'pool', amount: '0', quote: 'WBNB', note: emptyWindow.note })
+    if (emptyWindow) return out({ success: true, ...base, part: 'pool', amount: '0', quote: pool.quote, note: emptyWindow.note })
     return fail(gs ? `nothing to claim yet${part ? ` in the ${part} part` : ''}: the curve part grows with curve trades and the pool part with eligible GangSwap fees after graduation` : HINTS.ZeroAmount, { token, claimable: view.creatorFee.claimable, ...(gs && { pool }) })
   }
   const to = flag('to') ? opt('to') : me
@@ -335,12 +335,12 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
   let toUnchecked = {}
   if (gs) {
     // never into a GangSwap contract or the token: nothing could take it out of there
-    const set = await gangSwapSet(ctx, token).catch((e) => fail(`could not read GangSwap's contracts: ${e.message}`, { token, retry: 'same command again' }))
+    const set = await gangSwapSet(ctx, token, quote).catch((e) => fail(`could not read GangSwap's contracts: ${e.message}`, { token, retry: 'same command again' }))
     // another wallet: every known version's contracts too, as far as they can be read
     const known = same(to, me) ? { addresses: [], unread: [] } : await gangSwapKnownContracts(ctx, testnet)
     if (known.unread.length) toUnchecked = { toUnchecked: `--to was not checked against every GangSwap contract: those of ${known.unread.join(', ')} could not be read` }
     const no = [token, pair, ctx.wbnb, ctx.router, ...gangSwapRouterAddresses(testnet), ...Object.values(set), ...known.addresses].find((a) => same(a, to))
-    if (no) fail('--to cannot be the token, its pair, WBNB, a GangSwap contract or a router: the fee could not be taken out of there', { got: to })
+    if (no) fail('--to cannot be the token, its pair, the quote, WBNB, a GangSwap contract or a router: the fee could not be taken out of there', { got: to })
   }
   const args = [token, to]
   if (curveDue) try {
@@ -376,7 +376,7 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
   const { payOut, warning } = toModule
   // the pool part: its own contract and tx
   const poolStep = async (others = {}) => {
-    const f = await gangSwapFeeOf(ctx, token, pair).catch((e) => fail(e.message, { token, retry: 'same command again' }))
+    const f = await gangSwapFeeOf(ctx, token, pair, quote).catch((e) => fail(e.message, { token, retry: 'same command again' }))
     let simulated
     try {
       simulated = await ctx.client.simulateContract({ account: me, address: f.fees, abi: GANGSWAP_FEES_ABI, functionName: 'claim', args })
@@ -385,20 +385,21 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
       return { success: false, step: 'claim-gangswap-fee', part: 'pool', ...(r ? { reverted: true, ...r } : { reverted: false, error: e.shortMessage || e.message.split('\n')[0] }) }
     }
     const amount = f.version === 'v2' ? simulated.result : f.claimable
-    if (f.version === 'v2' && amount === 0n) return { success: true, part: 'pool', amount: '0', quote: 'WBNB', note: f.feeWindow?.note ?? 'The simulated pool claim returned 0 WBNB.' }
+    if (f.version === 'v2' && amount === 0n) return { success: true, part: 'pool', amount: '0', quote: pool.quote, note: f.feeWindow?.note ?? `The simulated pool claim returned 0 ${pool.quote}.` }
     return step(ctx, { from: me, to: f.fees, data: encodeFunctionData({ abi: GANGSWAP_FEES_ABI, functionName: 'claim', args }) }, {
-      step: 'claim-gangswap-fee', part: 'pool', chainId, token, symbol, kind, padGen: view.padGen, contract: f.fees, version: f.version, amount: formatUnits(amount, 18), quote: 'WBNB',
+      step: 'claim-gangswap-fee', part: 'pool', chainId, token, symbol, kind, padGen: view.padGen, contract: f.fees, version: f.version, amount: formatUnits(amount, 18), quote: pool.quote, ...(pool.quoteAddress && { quoteAddress: quote }),
       to, ...(!same(to, me) && { toNote: `the fee goes to --to, not to this wallet${payOut ? `: --to is a module (${toType}); ${warning ? `${warning}. ` : ''}${payOut}` : ''}` }),
       ...(warning && { warning }), ...toUnchecked, ...others,
-      note: `Collects the pair's accrued fees, then pays the creator's share in WBNB. ${pool.note}`,
+      note: `Collects the pair's accrued fees, then pays the creator's share in ${pool.quote}. ${pool.note}`,
     }, rawOnly, summarize)
   }
   if (!curveDue) return out(await poolStep())
   const curve = step(ctx, { from: me, to: ctx.pad, data }, {
     step: 'claim-creator-fee', ...(gs && { part: 'curve', kind }), chainId, token, symbol, padGen: view.padGen, amount: view.creatorFee.claimable,
+    ...(pool?.quoteAddress && { quote: pool.quote, quoteAddress: quote }),
     to, ...(!same(to, me) && { toNote: `the fee goes to --to, not to this wallet${payOut ? `: --to is a module (${toType}); ${warning ? `${warning}. ` : ''}${payOut}` : ''}` }),
     ...(warning && { warning }), ...toUnchecked,
-    ...(poolDue && !rawOnly && { alsoClaimable: { part: 'pool', amount: pool.claimable, quote: 'WBNB', then: `gang creator-fee --token ${token}${net} --claim --part pool${flag('to') ? ` --to ${to}` : ''}` } }),
+    ...(poolDue && !rawOnly && { alsoClaimable: { part: 'pool', amount: pool.claimable, quote: pool.quote, then: `gang creator-fee --token ${token}${net} --claim --part pool${flag('to') ? ` --to ${to}` : ''}` } }),
     ...(gs && pool.error && part !== 'curve' && { poolError: pool.error }),
     ...(emptyWindow && { pool }),
     note: 'claims all of it; the fee keeps growing with later curve trades and can be claimed again',

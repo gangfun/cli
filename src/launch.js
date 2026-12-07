@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync,
 import { dirname, join } from 'node:path'
 import { createPublicClient, parseAbi, formatUnits, encodeFunctionData, isAddress, zeroAddress } from 'viem'
 import { DIR } from './notes.js'
-import { creatorFeeShareOf, gradTiersOf, padNets, NOT_ON_MAINNET, rpcTransport } from './gangpad.js'
+import { creatorFeeShareOf, GANG_QUOTE, gradTiersOf, padNets, NOT_ON_MAINNET, rpcTransport } from './gangpad.js'
 import { bondAddress, BOND_ABI } from './bond.js'
 import { walletFor } from './fair.js'
 import { fundingStep, parseAmount, parseIntIn, step } from './steps.js'
@@ -83,8 +83,6 @@ const PAD_ABI = parseAbi([
 const ERC20_ABI = parseAbi(['function balanceOf(address) view returns (uint256)', 'function symbol() view returns (string)'])
 const FLOOR_PAD_ABI = parseAbi(['function taxHandler() view returns (address)'])
 /** Flags only the chain reads; everything else goes to the step's own command. */
-/** GANG on BSC mainnet: a quote gang.fun trusts besides WBNB and the pad's QuoteRegistry. */
-const MAINNET_GANG_TOKEN = '0x0c6302401aa5325c2e36f170f52c00b1d220b405'
 const REGISTRY_ABI = parseAbi(['function quoteRegistry() view returns (address)', 'function isQuoted(address quote) view returns (bool)'])
 
 /**
@@ -138,7 +136,7 @@ const UNTRUSTED = {
 export async function untrustedBuybackQuote(read, net, quote, mode = 'buyback') {
   if (!isAddress(quote ?? '')) return { error: '--quote must be a 0x address', got: quote ?? null }
   const q = quote.toLowerCase()
-  if (q === String(net.wbnb).toLowerCase() || (String(net.chainId) === '56' && q === MAINNET_GANG_TOKEN)) return null
+  if (q === String(net.wbnb).toLowerCase() || (String(net.chainId) === '56' && q === GANG_QUOTE.mainnet)) return null
   const registry = await read(net.pad, REGISTRY_ABI, 'quoteRegistry').catch(() => null)
   const listed = registry === null ? null
     : registry === zeroAddress ? false

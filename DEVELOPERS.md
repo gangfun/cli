@@ -119,57 +119,56 @@ Factories: BSC mainnet `0xa1e3117a59104de7D97667cF22f9AB886a5f2957`, BSC testnet
 
 ### GangSwap tokens (0.53.0+)
 
-A token whose `kindOf` on the 3.0 pad is `4` (`kind: "gangswap"`) trades on its curve exactly as a V3 token (`kindOf` 1),
-then in a GangSwap pair, never in PancakeSwap: after graduation the pad's `getTokenInfo` status is `4`. Treat "status 1 =
-curve, anything else = PancakeSwap" as a bug. A PancakeSwap pool of such a token was made by someone else.
+GangSwap is an optional graduation venue on GangLaunchpad 3.0. A GangSwap curve has `kindOf == 4` and
+`getTokenInfo` status `4` after graduation. Status `1` means curve. Treating every other status as
+PancakeSwap is a routing bug. A PancakeSwap pool for a GangSwap token was made by someone else, not by its
+graduation. Read the quote address from `curves(token)` or `getTokenInfo`.
 
-- The pair has the V2 interface, but `getReserves()` (and `Sync`) are effective reserves: the quote side includes a fixed
-  `virtualReserve()`. `realQuoteReserve()` is what can be paid out.
-- v1 uses effective reserves and a 1% input fee (9900 / 10000) for both quotes. Its WBNB buy fee splits 70% to the creator
-  and 30% to the platform. The token sell fee is burned.
-- v2 uses the pair's `getAmountOut(amountIn, tokenIn)` for exact input and `getAmountIn(amountOut, tokenOut)` for exact
-  output. Both directions pay a 1% WBNB fee. A sell that pays the seller `n` requires real liquidity for
-  `n + ceil(n / 99)`. The tokens sold stay in the pool. The router's three-argument pure quote functions use buy math.
-- The quote side's `balanceOf(pair)` differs from its reserve by design (virtual reserve added, unclaimed fee left out). Measure quote input as
-  `balanceOf(pair) - quoteBalanceBase()`, or trade through GangSwapRouter (V2 router ABI, native BNB swaps).
-- Versions: `pad.gangSwapMigrator()` is only the GangSwapMigrator NEW tokens get (0 = creation closed; it can change).
-  A token keeps the one of its create forever: `pad.gangSwapMigratorOf(token)` (0 = not a GangSwap token), also in
-  `GangSwapCreated(address indexed token, address indexed migrator)`. Each version has its own factory, boost, fees and
-  router. For an existing pair, `pair.factory()` identifies the version and matches the token's migrator's factory.
-  The CLI's table includes both versions on testnet and v1 on mainnet. `venue.version` remains the migrator address,
-  and `venue.protocolVersion` gives the version name. `gang info` and `gang status` give both in `gangSwap`.
-- Creating: `createGangSwap(name, symbol, logoURI, metaURI, gradBnb, migrator)` names the version expected, the pad's
-  current `gangSwapMigrator()`, or reverts `GangSwapVersionChanged(current)`; also inside `createWithSalt` and
-  `createWithAgentWindow`.
-- With a graduation reward (0.54.0+, on a pad that serves it; mainnet and testnet since 2026-11-26):
-  `createGangSwapWithGradReward(name, symbol, logoURI, metaURI, gradBnb, migrator, cfg)`, `cfg` as `createWithGradReward`'s
-  with `carryBps`, `promoteBps` and `promoteWindow` 0. Not payable: `cfg.seed` is pulled from the creator in WBNB (the pad's
-  allowance must cover it; a larger one is not reduced to it). Also inside both wrappers. No getter names the entry: call it statically with an empty `cfg`;
-  `BadGradConfig()` means it is served, `GradNotOpen()` closed, a bare revert (or a wrapper's own error) not there,
-  once a call known to revert with data shows the node returns revert data. The
-  reward's views, claims, refund, sweep and events are those of any graduation reward.
+- The CLI deployment table is keyed by network and quote. GANG has a set on BSC mainnet and one on the testnet.
+  Each token keeps `gangSwapMigratorOf(token)` from creation. The migrator names its factory and boost, and the
+  factory names the fees contract. `venue.version` is the migrator address.
+- WBNB uses `createGangSwap` / `createGangSwapWithGradReward` with `gangSwapMigrator()`. GANG uses
+  `createGangSwapQuoted` / `createGangSwapQuotedWithGradReward` with its quote address, `refPool = 0` and
+  `gangSwapMigratorFor(quote)`. A zero migrator closes creation. The CLI checks that the migrator is in the
+  network/quote table and that `QuoteRegistry.graduationAmount(quote)` is positive for GANG.
+  `GangSwapVersionChanged(current)` refuses a create if the open migrator changes before execution.
+- Both create families can use `createWithSalt` and `createWithAgentWindow`. Reward seeds are approved to the pad
+  and pulled in the same quote as the curve. Reward `carryBps`, `promoteBps` and `promoteWindow` must be zero.
+  Probe the reward entry for the selected quote with an empty config, including any create wrappers in use.
+  `BadGradConfig()` means the entry is served. `GradNotOpen()` means rewards are closed. A wrapper rejection
+  means the entry is not served in that shape. Treat a bare revert as unsupported only after a control call
+  confirms the node returns revert data (for example, `claimGradReward(address(0))` returning `NotGradState()`).
+- A v2 pair charges 1% of the quote on both sides. Use `getAmountOut(amountIn, tokenIn)` for exact input.
+  Use the pair’s `getAmountIn(amountOut, tokenOut)` for exact output. The reserves reported by `getReserves()`
+  include `virtualReserve()`. Measure quote-side input as the quote token’s `balanceOf(pair) - quoteBalanceBase()`,
+  not from reserves. For net output `n` a sell uses
+  `n + ceil(n / 99)` from the real quote reserve.
+- The GANG router's `WETH()` is GANG. Use `swapExactTokensForTokens` in both directions. A native BNB leg is a
+  separate PancakeSwap transaction through the existing GangRouter pool trade path.
 - `gang tx` on a reverted GangSwap create (changed in 0.54.0): `gangSwap.reverted` names the cause, with `certain: true`, only
   when the state before its block and at it both give it. Otherwise it returns `gangSwap.mayBe` instead (`certain: false`),
   also for `GangSwapVersionChanged` and `GangSwapNotOpen`: read both fields.
 - Addresses: `pad.gangSwapMigratorOf(token)` → `factory()` and `boost()`; `factory.fees()`. The router is named by
   nothing on chain, and what a contract says (`factory()`, `WETH()`) does not prove it is one. This CLI keeps a list
-  of versions, takes the router whose `factory()` is the token's own factory, and requires the code itself: each PUSH32 of the factory / WBNB turned to zero, its keccak256 must match a build pinned for that version and the
+  of versions, takes the router whose `factory()` is the token's own factory, and requires the code itself: each PUSH32 of the factory / quote turned to zero, its keccak256 must match a build pinned for that version and the
   operands in the build's order (`src/gangswap.js` says how both are recomputed from the sources).
 - `gang creator-fee --claim --calldata` prints both claims in `steps` when both parts are due: the pad's
   `claimCreatorFee(token, to)` and `GangSwapFees.claim(token, to)`.
 - In v2 all fees go to the platform during the buy-back and for 60 seconds after its last step. The first subsequent
   collection also goes to the platform and emits `WindowClosed(token)`. Anyone can call the version's
   `fees.collect(pair)`. `gang creator-fee --token <addr> --close-window` previews that call in the awaiting-collection
-  state, including when the pair has 0 WBNB to collect. A v2 claim in that period or on the closing collection returns 0. After closure, fees split
+  state, including when the pair has no accrued quote fees. A v2 claim in that period or on the closing collection returns 0. After closure, fees split
   70% to the creator and 30% to the platform, and an empty claim reverts `ZeroAmount`. The CLI reports zero-payout
   claims without building a transaction. `gangSwap.feeWindow.state` is `in-window`, `awaiting-collection` or `closed`.
 - The buy-back takes about 40 steps in quiet conditions. v2 can take up to about 140 steps and caps each at 0.5%
-  of the effective WBNB reserve. Each v2 step also collects fees to the platform.
-- Use the legs in `Swap` to read swap direction. `FeeTaken(feeQuote, feeTokenBurned)` reports WBNB fees on either
+  of the effective quote reserve. Each v2 step also collects fees to the platform.
+- Use the legs in `Swap` to read swap direction. `FeeTaken(feeQuote, feeTokenBurned)` reports fees in the quote on either
   side in v2, with `feeTokenBurned` always zero. `Swap` reports net quote out. For either version, the quote reserve
   changes by `quoteIn - quoteOut - feeQuote` and the token reserve by `tokenIn - tokenOut - feeTokenBurned`.
-  `FeesCollected.toCreator` can be zero. v2 requires WBNB movement (`NO_QUOTE_MOVEMENT`) and a recipient other
+  `FeesCollected.toCreator` can be zero. v2 requires quote movement (`NO_QUOTE_MOVEMENT`) and a recipient other
   than the pair or either token (`INVALID_TO`).
+
+Read-only testnet smoke: `GANG_GANGSWAP_TESTNET_SMOKE=1 node test/gangswap-quote.mjs`.
 
 ### Failure codes
 

@@ -16,8 +16,7 @@ import { revertOf as revertIn, step, units } from './steps.js'
  *
  * The pool is the creator's own money, paid by a fixed public rule; buyers buy the token as on any curve.
  *
- * A GangSwap curve token (kind 4) takes one too (createGangSwapWithGradReward, gangswap.js): the same rules, always in
- * WBNB, without a carry or a promoter share.
+ * A GangSwap curve token (kind 4) funds the reward in its own quote, without a carry or a promoter share.
  */
 
 const TAX = '(uint16 buyTaxBps, uint16 sellTaxBps, uint16 dividendBps, address recipient)'

@@ -77,6 +77,12 @@ async function amountOut(ctx, dex, amountIn, path) {
   }
 }
 
+// The same WBNB ↔ ERC-20 leg used by poolBuyBNB / poolSellForBNB.
+export async function pancakeQuote(ctx, amount, path) {
+  const dex = await gangRouter(ctx, null, ctx.pad)
+  return amountOut(ctx, dex, amount, path)
+}
+
 const ROUTER_VIEW_ABI = parseAbi([
   'function pad() view returns (address)', 'function wbnb() view returns (address)', 'function pancakeRouter() view returns (address)',
 ])
@@ -238,7 +244,7 @@ async function build(ctx, p, { rawOnly, summarize, revertOf }) {
           return failOut({
             step: 'pool-buy', error: 'not enough BNB for this buy (native BNB must also cover gas)',
             haveBnb: formatUnits(native, 18), needBnb: p.amount, reserveForGas: formatUnits(GAS_RESERVE, 18),
-            ...(quoteWbnb && { hint: 'add --use-quote to pay from WBNB instead' }),
+            hint: quoteWbnb && !p.useQuoteSymbol ? 'add --use-quote to pay from WBNB instead' : `drop --pay-bnb to pay with ${p.useQuoteSymbol ?? quoteSymbol}`,
           })
         }
         call = { functionName: 'poolBuyBNB', args: [token, quote, minOut, deadline] }
