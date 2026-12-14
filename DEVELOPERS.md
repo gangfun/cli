@@ -124,13 +124,14 @@ GangSwap is an optional graduation venue on GangLaunchpad 3.0. A GangSwap curve 
 PancakeSwap is a routing bug. A PancakeSwap pool for a GangSwap token was made by someone else, not by its
 graduation. Read the quote address from `curves(token)` or `getTokenInfo`.
 
-- The CLI deployment table is keyed by network and quote. GANG has a set on BSC mainnet and one on the testnet.
+- The CLI deployment table is keyed by network and quote (`WBNB`, `GANG`, and shared multi-quote `MULTI` v3).
   Each token keeps `gangSwapMigratorOf(token)` from creation. The migrator names its factory and boost, and the
   factory names the fees contract. `venue.version` is the migrator address.
-- WBNB uses `createGangSwap` / `createGangSwapWithGradReward` with `gangSwapMigrator()`. GANG uses
-  `createGangSwapQuoted` / `createGangSwapQuotedWithGradReward` with its quote address, `refPool = 0` and
-  `gangSwapMigratorFor(quote)`. A zero migrator closes creation. The CLI checks that the migrator is in the
-  network/quote table and that `QuoteRegistry.graduationAmount(quote)` is positive for GANG.
+- WBNB uses `createGangSwap` / `createGangSwapWithGradReward` with `gangSwapMigrator()`. Non-WBNB quotes use
+  `createGangSwapQuoted` / `createGangSwapQuotedWithGradReward` with the quote address, `refPool` (`0` for fixed
+  `QuoteRegistry` amounts, or a Pancake V2/V3 pool for dynamically priced v3 quotes) and
+  `gangSwapMigratorFor(quote)`. A zero migrator closes creation. Dedicated v2 quotes (GANG) require positive
+  `QuoteRegistry.graduationAmount(quote)`; shared multi-quote v3 supports both fixed and `refPool`-priced quotes.
   `GangSwapVersionChanged(current)` refuses a create if the open migrator changes before execution.
 - Both create families can use `createWithSalt` and `createWithAgentWindow`. Reward seeds are approved to the pad
   and pulled in the same quote as the curve. Reward `carryBps`, `promoteBps` and `promoteWindow` must be zero.
@@ -138,13 +139,14 @@ graduation. Read the quote address from `curves(token)` or `getTokenInfo`.
   `BadGradConfig()` means the entry is served. `GradNotOpen()` means rewards are closed. A wrapper rejection
   means the entry is not served in that shape. Treat a bare revert as unsupported only after a control call
   confirms the node returns revert data (for example, `claimGradReward(address(0))` returning `NotGradState()`).
-- A v2 pair charges 1% of the quote on both sides. Use `getAmountOut(amountIn, tokenIn)` for exact input.
+- A v2 or v3 pair charges 1% of the quote on both sides. Use `getAmountOut(amountIn, tokenIn)` for exact input.
   Use the pair’s `getAmountIn(amountOut, tokenOut)` for exact output. The reserves reported by `getReserves()`
   include `virtualReserve()`. Measure quote-side input as the quote token’s `balanceOf(pair) - quoteBalanceBase()`,
   not from reserves. For net output `n` a sell uses
   `n + ceil(n / 99)` from the real quote reserve.
-- The GANG router's `WETH()` is GANG. Use `swapExactTokensForTokens` in both directions. A native BNB leg is a
+- Dedicated GANG router's `WETH()` is GANG; shared v3 router's `WETH()` is chain WBNB (`0xbb4C…095c` on mainnet, `0xae13…a7cd` on testnet). Use `swapExactTokensForTokens` in both directions for non-WBNB quotes. A native BNB leg is a
   separate PancakeSwap transaction through the existing GangRouter pool trade path.
+- In v3 (`GangSwapV3Boost` / `GangSwapV3Fees`), `boosts(token)` returns 6 fields `(pair, lastStepAt, quoteIs0, quote, v, left)` and `FeesCollected`, `PlatformFlushed`, `PlatformDeferred`, and `CreatorFeeClaimed` include `quote`.
 - `gang tx` on a reverted GangSwap create (changed in 0.54.0): `gangSwap.reverted` names the cause, with `certain: true`, only
   when the state before its block and at it both give it. Otherwise it returns `gangSwap.mayBe` instead (`certain: false`),
   also for `GangSwapVersionChanged` and `GangSwapNotOpen`: read both fields.

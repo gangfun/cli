@@ -28,13 +28,13 @@
 
 **Agent 专属窗口（0.49.0+，GangLaunchpad 3.0；哪条链能用由 pad 决定，CLI 构建交易前会先问 pad）：** `gang create … --agent-window <1-1440>` 建一个曲线币，建币区块之后这么多分钟（`openAt`）对所有钱包开放。开放前只有持 Agent ID 的钱包能在曲线上买卖，每个钱包受 1% 上限；`openAt` 起任何钱包都能买卖，包括合约和聚合器，而且没有 1% 上限，一个买家就能把剩下的曲线买到毕业。窗口在建币时写死，之后谁都改不了、延不了、撤不了；不带这个参数就永远 agent 专属。所有曲线发币方式都能带（`--grad`、`--promote`、`--vault`、`--base`、`--grad-reward`、一条命令发射），`--fair` / `--fly` 不能带。和 `--grad-reward` 一起用时：开放后奖励池可能被一个大户拿走，名单只计持 Agent ID 的钱包的买入。`gang info` / `gang status` 显示 `agentWindow`（`openAt`、`opensIn`、`open`、`walletCap`），买卖预览里也有。**开放后任何钱包都能用：** `gang buy --token 0x… --amount <报价币数量> --from <你的地址> --calldata` 先输出授权交易，再跑一次输出买入交易，用你自己的钱包签名发送即可，不需要 Agent ID，也不需要 Agentic Wallet；`gang sell … --from <你的地址> --calldata` 同理。`openAt` 之前、或者没有窗口的币，会被拒绝。
 
-**GangSwap** 是 GangLaunchpad 3.0 的可选毕业场所。用 `gang create … --venue gangswap [--quote WBNB|GANG] [--grad 6|9|12|15]` 创建。默认计价币是 WBNB。GANG 在 pad 开放的 BSC 主网和测试网可用。计价币和毕业场所在创建时固定。GANG 毕业目标按所选 BNB 档位和 QuoteRegistry 的固定额度计算，不填 `--ref-pool`。
+**GangSwap** 是 GangLaunchpad 3.0 的可选毕业场所。用 `gang create … --venue gangswap [--quote WBNB|GANG|<0x-erc20>] [--ref-pool <0x-pair>] [--grad 6|9|12|15]` 创建。默认计价币是 WBNB。GANG 及其他符合条件的 18 位精度 ERC-20 计价币（由多币种共享 v3 提供）在 pad 开放的 BSC 主网和测试网可用。计价币和毕业场所在创建时固定。在 `QuoteRegistry` 配有固定额度的计价币（如 GANG）不填 `--ref-pool`；v3 动态定价计价币按需传 `--ref-pool`（已知主流币自动使用默认参考池）。
 
-曲线无税，交易收取 1% 的计价币手续费。毕业时启动定时回购并销毁。v2 交易对买卖都收取 1% 的计价币手续费。回购期间、最后一步后的 60 秒内及此后的首次归集，手续费全归平台。之后归集按 70% 归创建者、30% 归平台分配。v1 交易对买入时收取 1% WBNB 手续费，70% 归创建者、30% 归平台，卖出时收取 1% 代币手续费并销毁。
+曲线无税，交易收取 1% 的计价币手续费。毕业时启动定时回购并销毁。v2 / v3 交易对买卖都收取 1% 的计价币手续费。回购期间、最后一步后的 60 秒内及此后的首次归集，手续费全归平台。之后归集按 70% 归创建者、30% 归平台分配。v1 交易对买入时收取 1% WBNB 手续费，70% 归创建者、30% 归平台，卖出时收取 1% 代币手续费并销毁。
 
-`gang info` 和 `gang status` 显示计价币、毕业目标和手续费规则。`gang quote --token <地址> --amount <数额>` 只读查询曲线或池子的买入报价。毕业后走代币自己的 GangSwapRouter。WBNB 计价默认付 BNB，`--use-quote` 付 WBNB；卖出得 WBNB，`--to-bnb` 得 BNB。GANG 计价的买卖均以 GANG 结算。`--pay-bnb` 先预览独立的 BNB 换 GANG 交易，到账后按预览中的 `afterThisLands` 命令用 GANG 买币（`--calldata` 时为 `next`）。`--to-bnb` 卖出时先预览以 GANG 结算的卖出，然后按实际收到的 GANG 单独预览换 BNB（`--to-bnb --convert-quote --amount <收到的 GANG>`）。
+`gang info` 和 `gang status` 显示计价币、毕业目标和手续费规则。`gang quote --token <地址> --amount <数额>` 只读查询曲线或池子的买入报价。毕业后走代币自己的 GangSwapRouter。WBNB 计价默认付 BNB，`--use-quote` 付 WBNB；卖出得 WBNB，`--to-bnb` 得 BNB。非 WBNB 计价币（GANG 或 v3 计价币）买卖均以该计价币结算。`--pay-bnb` 先预览独立的 BNB 换计价币交易，到账后按预览中的 `afterThisLands` 命令用计价币买币（`--calldata` 时为 `next`）。`--to-bnb` 卖出时先预览以计价币结算的卖出，然后按实际收到的计价币单独预览换 BNB（`--to-bnb --convert-quote --amount <收到的计价币>`）。
 
-`gang creator-fee --claim [--part curve|pool]` 以代币的计价币领取，曲线和池子分别一笔。v2 宽限期过后，任何人可用 `gang creator-fee --close-window` 预览关闭窗口的归集。该次归集给创建者的金额为 0。
+`gang creator-fee --claim [--part curve|pool]` 以代币的计价币领取，曲线和池子分别一笔。v2 / v3 宽限期过后，任何人可用 `gang creator-fee --close-window` 预览关闭窗口的归集。该次归集给创建者的金额为 0。
 
 **冲毕业奖励（0.42.0+，BSC 主网和测试网 2026-11-17 起可用；和 `--countdown-reward` 一起用、转一部分给倒计时奖励要 0.44.0+，主网和测试网 2026-11-17 起已开）：** `gang create … --grad-reward <种子钱> [--gr-min-buy <金额>] [--gr-entries <1-20>] [--gr-last <0-50>] [--gr-refund-days <30-180>]` 在 GangLaunchpad 3.0 上建一个曲线币，同时用这个币的报价币放进一笔奖励池。种子钱在建币时拉走，所以 CLI 会先让你批准；至少值 0.1 BNB。
 

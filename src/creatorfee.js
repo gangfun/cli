@@ -283,7 +283,7 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
   const pool = gs ? await gangSwapFeeView(ctx, token, { graduated, pair, quote }, net) : null
   if (closeWindow) {
     if (pool?.error) return fail(pool.error, { token, retry: 'same command again' })
-    if (pool?.version !== 'v2' || !graduated) return fail('--close-window requires a graduated GangSwap v2 token', { token })
+    if (!['v2', 'v3'].includes(pool?.version) || !graduated) return fail('--close-window requires a graduated GangSwap v2/v3 token', { token })
     const { feeWindow, contract } = pool
     if (feeWindow.state !== 'awaiting-collection') return fail(
       feeWindow.state === 'closed' ? 'the GangSwap fee window is already closed' : 'the GangSwap fee window can close one minute after the last buy-back step',
@@ -300,7 +300,7 @@ export async function runCreatorFee({ opt, flag, out, fail, summarize }) {
     }
     const data = encodeFunctionData({ abi: GANGSWAP_FEES_ABI, functionName: 'collect', args })
     return out(step(ctx, { from, to: contract, data }, {
-      step: 'close-gangswap-window', chainId, token, symbol, kind, pair, contract, version: 'v2', feeWindow,
+      step: 'close-gangswap-window', chainId, token, symbol, kind, pair, contract, version: pool.version, feeWindow,
       collected: formatUnits(result, 18), toCreator: '0', quote: pool.quote,
       note: `The closing collection allocates the accrued fees to the platform and pays the creator 0 ${pool.quote}. If someone closes the window first, this call collects at the 70% creator and 30% platform split.`,
     }, rawOnly, summarize))

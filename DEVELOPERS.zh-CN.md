@@ -121,25 +121,26 @@ GangSwap 是 GangLaunchpad 3.0 的可选毕业场所。GangSwap 曲线的 `kindO
 GangSwap 代币的 PancakeSwap 池子是别人建的，不是毕业时创建的。用 `curves(token)` 或
 `getTokenInfo` 读取计价币地址。
 
-- CLI 部署表按网络和计价币索引。GANG 在 BSC 主网和测试网各有一套。每个代币固定使用创建时的
+- CLI 部署表按网络和计价币索引（`WBNB`、`GANG` 与共享多币种 `MULTI` v3）。每个代币固定使用创建时的
   `gangSwapMigratorOf(token)`。migrator 指向 factory 和回购合约，factory 指向手续费合约。
   `venue.version` 是 migrator 地址。
 - WBNB 使用 `createGangSwap` / `createGangSwapWithGradReward`，migrator 读 `gangSwapMigrator()`。
-  GANG 使用 `createGangSwapQuoted` / `createGangSwapQuotedWithGradReward`，填计价币地址、`refPool = 0`
-  和 `gangSwapMigratorFor(quote)`。migrator 为零表示不开放。CLI 核对部署表，GANG 还要求
-  `QuoteRegistry.graduationAmount(quote)` 大于零。预览后 migrator 变更会回滚 `GangSwapVersionChanged(current)`。
+  非 WBNB 计价币使用 `createGangSwapQuoted` / `createGangSwapQuotedWithGradReward`，填计价币地址、`refPool`（固定额度计价币填 `0`，v3 动态定价计价币填 Pancake V2/V3 参考池）
+  和 `gangSwapMigratorFor(quote)`。migrator 为零表示不开放。专属 v2（如 GANG）要求
+  `QuoteRegistry.graduationAmount(quote)` 大于零；共享多币种 v3 同时支持固定额度与 `refPool` 动态定价。预览后 migrator 变更会回滚 `GangSwapVersionChanged(current)`。
 - 创建可套用 `createWithSalt` 和 `createWithAgentWindow`。奖励种子钱以曲线计价币支付，先授权 pad，
   创建时扣款。`carryBps`、`promoteBps`、`promoteWindow` 必须为零。
   用空配置和实际使用的创建包装调用探测该计价币的奖励入口。`BadGradConfig()` 表示入口可用，
   `GradNotOpen()` 表示奖励关闭，包装调用拒绝表示不支持该调用形式。只有确认节点能返回回滚数据
   （例如 `claimGradReward(address(0))` 返回 `NotGradState()`）后，才把无数据的回滚认定为不支持。
-- v2 买卖均收取 1% 的计价币手续费。按输入量报价用 `getAmountOut(amountIn, tokenIn)`。
+- v2 / v3 买卖均收取 1% 的计价币手续费。按输入量报价用 `getAmountOut(amountIn, tokenIn)`。
   按输出量报价用交易对的 `getAmountIn(amountOut, tokenOut)`。`getReserves()` 包含 `virtualReserve()`。
   计价币侧的输入量按该计价币的 `balanceOf(pair) - quoteBalanceBase()` 计算，不按储备计算。
   卖方净到账 `n` 时，从真实计价储备支付
   `n + ceil(n / 99)`。
-- GANG router 的 `WETH()` 是 GANG，买卖均用 `swapExactTokensForTokens`。
+- GANG 专属 router 的 `WETH()` 是 GANG；多币种共享 v3 router 的 `WETH()` 是链上 WBNB（主网 `0xbb4C…095c`，测试网 `0xae13…a7cd`）。非 WBNB 计价币买卖均用 `swapExactTokensForTokens`。
   原生 BNB 的兑换单独走现有 GangRouter 的 PancakeSwap 池交易路径。
+- v3（`GangSwapV3Boost` / `GangSwapV3Fees`）中，`boosts(token)` 返回 6 字段 `(pair, lastStepAt, quoteIs0, quote, v, left)`，`FeesCollected`、`PlatformFlushed`、`PlatformDeferred`、`CreatorFeeClaimed` 事件均包含 `quote` 字段。
 - `gang tx` 查回滚的 GangSwap 创建（0.54.0 起有变化）：只有区块前和区块末两个状态都给出同一原因，才有 `gangSwap.reverted`，并带 `certain: true`；否则返回 `gangSwap.mayBe`（`certain: false`），`GangSwapVersionChanged`、`GangSwapNotOpen` 也一样，两个字段都要读。
 - 地址：`pad.gangSwapMigratorOf(token)` → `factory()` 和 `boost()`；`factory.fees()`。链上没有地方指向 router，合约自己说的 `factory()`、`WETH()` 也证明不了什么。CLI 维护一个版本列表，选 `factory()` 等于这个币自己的 factory 的 router，再核对代码本身：把代码里 factory / 计价币的 PUSH32 换成零之后，keccak256 必须匹配该版本已记录的编译指纹，并且这些位置的先后顺序和编译结果一致（怎么从源码重算见 `src/gangswap.js`）。
 - 两部分都有可领时，`gang creator-fee --claim --calldata` 在 `steps` 里给出两笔：pad 的 `claimCreatorFee(token, to)` 和 `GangSwapFees.claim(token, to)`。

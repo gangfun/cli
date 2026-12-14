@@ -41,8 +41,11 @@ export const GANGSWAP_ROUTER_CODE_HASH = '0x07886a19fc51c00596b5f1a703c66903ee86
 export const GANGSWAP_ROUTER_SITES = 'WWFFWFFWFFWWWWFWWFFWWWWFFFWFWWFFFFF'
 const V1_BUILD = { version: 'v1', codeHash: GANGSWAP_ROUTER_CODE_HASH, sites: GANGSWAP_ROUTER_SITES }
 const V2_BUILD = { version: 'v2', codeHash: '0xa5d68f95873aed3305482a35ba5e41d7ca7ba67a3a78b947536fa51edb8f948f', sites: 'WWFFWFFWFFWWWWFWWFFWWWWFFFWFWWFFFFF' }
+const V3_BUILD = { version: 'v3', multiQuote: true, codeHash: V2_BUILD.codeHash, sites: V2_BUILD.sites }
+const hasV2Rules = (version) => version === 'v2' || version === 'v3'
 /**
  * The GangSwap deployments per network. A new deployment is another entry; older entries stay for their tokens.
+ * MULTI holds shared multi-quote GangSwap v3 deployments (router.WETH() is chain WBNB; one set serves any eligible non-WBNB quote).
  */
 export const GANGSWAP_VERSIONS = {
   mainnet: { WBNB: [
@@ -59,6 +62,11 @@ export const GANGSWAP_VERSIONS = {
       ...V2_BUILD, migrator: '0x9BaFDE820C834bc5EccF7E98345e9DeBd87D3C5C', factory: '0x1680eF4f7626F4EE8bEF67d5977da82993251484',
       router: '0x259eeEBA195d0d28F76AE42Cc43f62C761739574', fees: '0x8392D62A9a26f29E4098E6241d04A7002C964b1a', boost: '0x39B0a809a84F80D7Dd1ac3074b493FC96e0Afc5c',
     },
+  ], MULTI: [
+    {
+      ...V3_BUILD, migrator: '0x1C8F7C998d6908B6DC6bDFA8cd73420E5d21D70C', factory: '0x16c98160ECF91edb2fF437114e2C35f7F325F395',
+      router: '0xA6Fc5DDeDf214340c07c54Eea344fDb013e0255E', fees: '0x4749E94dDE232d30f5dce06E4B06bCC64744B440', boost: '0x668a90cdAdD6D3AF25C75e45F54Da6549C6eeB71',
+    },
   ] },
   testnet: { WBNB: [
     {
@@ -74,13 +82,19 @@ export const GANGSWAP_VERSIONS = {
       ...V2_BUILD, migrator: '0xb6669ebf864f0bfb95f94bcab94ff08eedc34f1f', factory: '0xf990ec8fee09651c89a222dda248571860d5ec85',
       router: '0xa52b007138f85714ac47c171c7a125acae1ca3bc', fees: '0xa0ef393dc148a34c3dbbbd49c96510792eb45f62', boost: '0x9c4debedc0c64e809dc544cf9e633a57bf5dd097',
     },
+  ], MULTI: [
+    {
+      ...V3_BUILD, migrator: '0xd1Ff119aB9CE8641eFbC07Aa8d46AFE26fd89423', factory: '0x3898b3a0298420BDFa5Aa61c745a95c560254881',
+      router: '0x159D6a06C87FD40BA28885a73346018a63b72bb5', fees: '0x0AE1031e752Af587887eABf82B1be109870087b2', boost: '0x82E7860A3D2c350AC039F6106aA61BBbf28e174E',
+    },
   ] },
 }
 const versions = (net) => Object.values(GANGSWAP_VERSIONS[net]).flat()
 const netOf = (ctx) => (Number(ctx.chainId) === 56 ? 'mainnet' : 'testnet')
-const quoteSymbolOf = (ctx, quote) => same(quote, ctx.wbnb) ? 'WBNB' : same(quote, GANG_QUOTE[netOf(ctx)]) ? 'GANG' : null
+const fallbackQuoteSymbol = (ctx, quote) => same(quote, GANG_QUOTE[netOf(ctx)]) ? 'GANG' : 'QUOTE'
+const quoteSymbolOf = (ctx, quote) => same(quote, ctx.wbnb) ? 'WBNB' : fallbackQuoteSymbol(ctx, quote)
 /** Every router build this CLI knows: what a router named by the env must be one of. */
-const knownBuilds = () => [V1_BUILD, V2_BUILD, ...versions('mainnet'), ...versions('testnet')]
+const knownBuilds = () => [V1_BUILD, V2_BUILD, V3_BUILD, ...versions('mainnet'), ...versions('testnet')]
 const fromEnv = (routers) => routers.map((router) => ({ router, builds: knownBuilds(), env: true }))
 /**
  * The routers a token of this network may trade on: { router, builds, env }. The pinned ones and every one the
@@ -89,8 +103,11 @@ const fromEnv = (routers) => routers.map((router) => ({ router, builds: knownBui
 function candidates(net, quoteSymbol) {
   const env = process.env[ROUTER_ENV[net]]
   const all = versions(net).filter((v) => v.router)
-  const pinned = (quoteSymbol === undefined ? all : (GANGSWAP_VERSIONS[net][quoteSymbol] ?? []).filter((v) => v.router))
-    .map((v) => ({ router: v.router, builds: [v], env: false }))
+  const forQuote = quoteSymbol === undefined ? all
+    : quoteSymbol === 'WBNB' ? (GANGSWAP_VERSIONS[net].WBNB ?? []).filter((v) => v.router)
+    : quoteSymbol === 'GANG' ? [...(GANGSWAP_VERSIONS[net].GANG ?? []), ...(GANGSWAP_VERSIONS[net].MULTI ?? [])].filter((v) => v.router)
+    : (GANGSWAP_VERSIONS[net].MULTI ?? []).filter((v) => v.router)
+  const pinned = forQuote.map((v) => ({ router: v.router, builds: [v], env: false }))
   const listed = [...new Map((env ?? '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => [x.toLowerCase(), x])).values()]
   return [...pinned, ...fromEnv(listed.filter((x) => !all.some((p) => p.router.toLowerCase() === x.toLowerCase())))]
 }
@@ -103,10 +120,18 @@ const QUOTE_REGISTRY_ABI = parseAbi(['function quoteRegistry() view returns (add
 export const GANGSWAP_PAD_ABI = parseAbi([
   'function gangSwapMigrator() view returns (address)',
   'function gangSwapMigratorFor(address quote) view returns (address)',
+  'function gangSwapDefaultMigrator() view returns (address)',
+  'function gangSwapAnyQuoteConfig() view returns (bool allowAny, uint128 minDepthBnb)',
+  'function gangSwapQuoteBlocked(address quote) view returns (bool)',
   'function createGangSwapQuoted(string name, string symbol, string logoURI, string metaURI, address quote, address refPool, uint256 gradBnb, address migrator) returns (address token)',
   `function createGangSwapQuotedWithGradReward(string name, string symbol, string logoURI, string metaURI, address quote, address refPool, uint256 gradBnb, address migrator, ${GRAD_CFG} cfg) returns (address token)`,
   'error GangSwapQuoteNeedsFixedGrad()',
+  'error GangSwapUnexpectedRefPool()',
+  'error BadGangSwapConfig()',
   'event GangSwapMigratorSetFor(address indexed quote, address indexed migrator)',
+  'event GangSwapDefaultMigratorSet(address indexed migrator)',
+  'event GangSwapAnyQuoteSet(bool allowAny, uint128 minDepthBnb)',
+  'event GangSwapQuoteBlockedSet(address indexed quote, bool blocked)',
   'function gangSwapMigratorOf(address token) view returns (address)',
   'function createGangSwap(string name, string symbol, string logoURI, string metaURI, uint256 gradBnb, address migrator) returns (address token)',
   // the same with a graduation reward the creator seeds in WBNB (docs/SPEC-GANGSWAP-GRAD-REWARD-2026-11-25.md); cfg as gradreward.js's
@@ -151,6 +176,12 @@ const BOOST_ABI = parseAbi([
   'event BoostRegistered(address indexed token, address indexed pair, uint256 v)',
   'event BoostStep(address indexed token, uint256 quoteIn, uint256 tokensBurned, uint256 left)',
 ])
+const BOOST_V3_ABI = parseAbi([
+  'function boosts(address token) view returns (address pair, uint64 lastStepAt, bool quoteIs0, address quote, uint128 v, uint128 left)',
+  'function nextStep(address token) view returns (uint256 quoteIn, bool ready)',
+  'event BoostRegistered(address indexed token, address indexed pair, address indexed quote, uint256 v)',
+  'event BoostStep(address indexed token, uint256 quoteIn, uint256 tokensBurned, uint256 left)',
+])
 export const GANGSWAP_FEES_ABI = parseAbi([
   'function CREATOR_BPS() view returns (uint256)', 'function creatorFeeOf(address token) view returns (uint256)',
   'function claim(address token, address to) returns (uint256 amount)', 'function collect(address pair) returns (uint256 amount)',
@@ -161,6 +192,19 @@ export const GANGSWAP_FEES_ABI = parseAbi([
   // the pad's creator fee has an event of the same signature with `to` indexed too: the topic count tells them apart
   'event CreatorFeeClaimed(address indexed token, address indexed creator, address to, uint256 amount)',
 ])
+export const GANGSWAP_V3_FEES_ABI = parseAbi([
+  'function CREATOR_BPS() view returns (uint256)', 'function creatorFeeOf(address token) view returns (uint256)',
+  'function claim(address token, address to) returns (uint256 amount)', 'function collect(address pair) returns (uint256 amount)',
+  'function windowClosed(address token) view returns (bool)',
+  'function pendingPlatformOf(address quote) view returns (uint256)',
+  'function flushPlatform(address quote) returns (uint256 amount)',
+  'error ZeroAddress()', 'error UnknownPair()', 'error NotCreator()', 'error ZeroAmount()', 'error OnlyBoost()',
+  'event FeesCollected(address indexed pair, address indexed token, address indexed quote, uint256 amount, uint256 toCreator)',
+  'event WindowClosed(address indexed token)',
+  'event PlatformFlushed(address indexed quote, uint256 amount)',
+  'event PlatformDeferred(address indexed quote, uint256 pending)',
+  'event CreatorFeeClaimed(address indexed token, address indexed creator, address to, address quote, uint256 amount)',
+])
 export const GANGSWAP_ROUTER_ABI = parseAbi([
   'function factory() view returns (address)', 'function WETH() view returns (address)',
   'function swapExactETHForTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable returns (uint256[] amounts)',
@@ -169,25 +213,30 @@ export const GANGSWAP_ROUTER_ABI = parseAbi([
 ])
 const ERC20_ABI = parseAbi(['function balanceOf(address) view returns (uint256)', 'function allowance(address, address) view returns (uint256)', 'function symbol() view returns (string)'])
 /** What `gang tx` decodes a GangSwap tx's logs with. */
-export const GANGSWAP_EVENT_ABIS = [GANGSWAP_PAD_ABI, MIGRATOR_ABI, BOOST_ABI, GANGSWAP_FEES_ABI, PAIR_ABI]
+export const GANGSWAP_EVENT_ABIS = [GANGSWAP_PAD_ABI, MIGRATOR_ABI, BOOST_ABI, BOOST_V3_ABI, GANGSWAP_FEES_ABI, GANGSWAP_V3_FEES_ABI, PAIR_ABI]
 export const HINTS = {
-  GangSwapQuoteNeedsFixedGrad: 'GANG GangSwap requires a fixed graduation amount in the QuoteRegistry',
-  GangSwapNotOpen: 'GangSwap is not open on this network yet: leave --venue out (PancakeSwap)',
+  GangSwapQuoteNeedsFixedGrad: 'dedicated-migrator GangSwap quotes require a fixed graduation amount in the QuoteRegistry',
+  GangSwapUnexpectedRefPool: 'WBNB GangSwap takes no --ref-pool: drop --ref-pool or supply a non-WBNB --quote',
+  BadGangSwapConfig: 'invalid GangSwap configuration',
+  GangSwapNotOpen: 'GangSwap is not open for this quote on this network yet: leave --venue out (PancakeSwap)',
   GangSwapVersionChanged: 'the pad gives new tokens another GangSwap version now (reason: its migrator) than the one this create names, so nothing was created: re-run the create to see the new version and confirm it',
 }
 
-/** Both versions charge 1%. */
+/** All versions charge 1%. */
 export const FEE_BPS = 100n
 const BPS = 10_000n
 const BOOST_STEPS = 40n
 const BOOST_CAP_BPS = 50n
 const FEE_GRACE_SECONDS = 60n
+const V2_FEE_RULE = 'Buys and sells pay a 1% WBNB fee. All fees go to the platform during the buy-back, for one minute after its last step, and on the first collection after that. Later collections split 70% to the creator and 30% to the platform.'
 const FEE_RULES = {
   v1: 'Buys pay a 1% WBNB fee, split 70% to the creator and 30% to the platform. The 1% sell fee is paid in tokens and burned.',
-  v2: 'Buys and sells pay a 1% WBNB fee. All fees go to the platform during the buy-back, for one minute after its last step, and on the first collection after that. Later collections split 70% to the creator and 30% to the platform.',
+  v2: V2_FEE_RULE,
+  v3: V2_FEE_RULE,
 }
 const feeRule = (version, sym) => FEE_RULES[version].replace('WBNB', sym)
-const QUOTED_WITH = { v1: 'getReserves (effective), 1% fee', v2: 'GangSwap pair getAmountOut (effective reserves, 1% WBNB fee)' }
+const V2_QUOTED_WITH = 'GangSwap pair getAmountOut (effective reserves, 1% WBNB fee)'
+const QUOTED_WITH = { v1: 'getReserves (effective), 1% fee', v2: V2_QUOTED_WITH, v3: V2_QUOTED_WITH }
 const quotedWith = (version, sym) => QUOTED_WITH[version].replace('WBNB', sym)
 /** Share of the real quote liquidity from which a trade is warned about, in %. */
 const LARGE_PCT = 10
@@ -244,8 +293,10 @@ const rpcError = (what, e) => Object.assign(new PoolError(`RPC error while ${wha
 export async function gangSwapSupport(ctx, quote = ctx.wbnb) {
   const quoted = !same(quote, ctx.wbnb)
   const net = netOf(ctx)
-  const why = quoted ? `GANG GangSwap is not open on ${net} yet` : 'GangSwap is not open on this network yet'
-  if (quoted && (!same(quote, GANG_QUOTE[net]) || !GANGSWAP_VERSIONS[net].GANG.length)) return { open: false, why }
+  const isGang = same(quote, GANG_QUOTE[net])
+  const label = isGang ? 'GANG' : 'This quote'
+  const why = quoted ? `${label} GangSwap is not open on ${net} yet` : 'GangSwap is not open on this network yet'
+  if (quoted && !GANGSWAP_VERSIONS[net].MULTI.length && (!isGang || !GANGSWAP_VERSIONS[net].GANG.length)) return { open: false, why }
   if (ctx.gen !== PAD3_GEN) return { open: false, why }
   let migrator
   try {
@@ -259,15 +310,19 @@ export async function gangSwapSupport(ctx, quote = ctx.wbnb) {
   }
   if (isZero(migrator)) return { open: false, why }
   if (quoted) {
-    if (!GANGSWAP_VERSIONS[net].GANG.some((v) => same(v.migrator, migrator))) {
-      return { open: false, why: 'GANG GangSwap version changed: the pad names a migrator not in the CLI deployment table', migrator }
+    const dedicated = isGang && GANGSWAP_VERSIONS[net].GANG.some((v) => same(v.migrator, migrator))
+    const shared = GANGSWAP_VERSIONS[net].MULTI.some((v) => same(v.migrator, migrator))
+    if (!dedicated && !shared) {
+      return { open: false, why: `${isGang ? 'GANG' : 'Quoted'} GangSwap version changed: the pad names a migrator not in the CLI deployment table`, migrator }
     }
-    try {
-      const registry = await ctx.read(ctx.pad, QUOTE_REGISTRY_ABI, 'quoteRegistry')
-      if (isZero(registry) || await ctx.read(registry, QUOTE_REGISTRY_ABI, 'graduationAmount', [quote]) === 0n) {
-        return { open: false, why: 'GANG has no fixed graduation amount in the QuoteRegistry' }
-      }
-    } catch (e) { return { unread: short(e) } }
+    if (dedicated) {
+      try {
+        const registry = await ctx.read(ctx.pad, QUOTE_REGISTRY_ABI, 'quoteRegistry')
+        if (isZero(registry) || await ctx.read(registry, QUOTE_REGISTRY_ABI, 'graduationAmount', [quote]) === 0n) {
+          return { open: false, why: 'GANG has no fixed graduation amount in the QuoteRegistry' }
+        }
+      } catch (e) { return { unread: short(e) } }
+    }
   }
   return { open: true, migrator }
 }
@@ -279,14 +334,15 @@ export async function gangSwapSupport(ctx, quote = ctx.wbnb) {
  * before anything else. A pad without it answers a bare revert, a wrapper that does not list it its own error; only
  * those exact answers count, anything else is { unread } (the create is not built either way).
  */
-export async function gangSwapGradSupport(ctx, windowMinutes = null, quote = ctx.wbnb, migrator = zeroAddress) {
+export async function gangSwapGradSupport(ctx, windowMinutes = null, quote = ctx.wbnb, migrator = zeroAddress, refPool = zeroAddress) {
   const where = netOf(ctx) === 'mainnet' ? 'BSC mainnet' : 'the BSC testnet'
   const no = { open: false, why: `GangLaunchpad 3.0 on ${where} has no graduation reward for GangSwap tokens yet (the pad is not upgraded for it)` }
   if (ctx.gen !== PAD3_GEN) return no
   const none = { seed: 0n, minBuy: 0n, entries: 0, lastBps: 0, carryBps: 0, refundAfter: 0, promoteBps: 0, promoteWindow: 0 }
   const quoted = !same(quote, ctx.wbnb)
+  const isGang = same(quote, GANG_QUOTE[netOf(ctx)])
   let data = encodeFunctionData({ abi: GANGSWAP_PAD_ABI, functionName: gangSwapCreateFunction(quoted, true),
-    args: ['', '', '', '', ...(quoted ? [quote, zeroAddress, parseUnits('9', 18), migrator] : [0n, zeroAddress]), none] })
+    args: ['', '', '', '', ...(quoted ? [quote, refPool, parseUnits('9', 18), migrator] : [0n, zeroAddress]), none] })
   try {
     if (await vanityDeployer(ctx)) data = encodeFunctionData({ abi: VANITY_ABI, functionName: 'createWithSalt', args: [`0x${'00'.repeat(32)}`, data] })
     if (windowMinutes !== null) data = wrapCreate(windowMinutes, data)
@@ -299,10 +355,10 @@ export async function gangSwapGradSupport(ctx, windowMinutes = null, quote = ctx
     const is = (name) => got[0] === toFunctionSelector(`${name}()`)
     if (is('BadGradConfig')) return { open: true }
     if (is('GradNotOpen')) return { open: false, why: 'the graduation reward is closed on this pad' }
-    if (quoted && is('GangSwapNotOpen')) return { open: false, why: `GANG GangSwap is not open on ${netOf(ctx)} yet` }
-    if (quoted && is('GangSwapQuoteNeedsFixedGrad')) return { open: false, why: 'GANG has no fixed graduation amount in the QuoteRegistry' }
+    if (quoted && is('GangSwapNotOpen')) return { open: false, why: `${isGang ? 'GANG' : 'This quote'} GangSwap is not open on ${netOf(ctx)} yet` }
+    if (quoted && is('GangSwapQuoteNeedsFixedGrad')) return { open: false, why: `${isGang ? 'GANG' : 'This quote'} has no fixed graduation amount in the QuoteRegistry` }
     if (quoted && got[0]?.slice(0, 10) === toFunctionSelector('GangSwapVersionChanged(address)')) {
-      return { open: false, why: 'GANG GangSwap version changed: re-run create to check the current deployment' }
+      return { open: false, why: `${isGang ? 'GANG' : 'Quoted'} GangSwap version changed: re-run create to check the current deployment` }
     }
     if (is('BadVanityCall') || is('BadAgentWindowCall')) return no
     if (got.length) return { unread: `the pad answered an unexpected error (${got[0].slice(0, 10)})` }
@@ -325,7 +381,7 @@ export const gangSwapCreateView = ({ migrator, version, quoteSymbol = 'WBNB' }, 
   versionNote: `the GangSwap version is fixed at this create, for good: GangSwapMigrator ${migrator}. The create names it: if the pad gives new tokens another version before the tx lands, the tx reverts (GangSwapVersionChanged) and nothing is created. A later version never changes this token's pool, fees or router`,
   permanent: 'PERMANENT: the venue is fixed at this create, for good; nobody can move the token to PancakeSwap later',
   trading: `${VENUE_LINE}: only GangSwapRouter (gang buy / gang sell) and tools that support GangSwap trade it, and sites such as DexScreener may not list it. A PancakeSwap pool of this token would be someone else's`,
-  buyBack: `a scheduled buy-back and burn starts at graduation. ${version === 'v2' ? 'About 40 steps in quiet conditions, up to about 140. Each step is capped at 0.5% of the effective quote reserve.' : 'About 40 steps over about 5 minutes.'}`,
+  buyBack: `a scheduled buy-back and burn starts at graduation. ${hasV2Rules(version) ? 'About 40 steps in quiet conditions, up to about 140. Each step is capped at 0.5% of the effective quote reserve.' : 'About 40 steps over about 5 minutes.'}`,
   fee: feeRule(version, quoteSymbol),
   terms: `${quoteSymbol} quote, untaxed, no modules (no bond, promoter share, base, vault, countdown reward or recipient). ${gradReward ? 'With the graduation reward you fund (see gradReward): it is paid from your seed only, never from the curve, the fees, the GangSwap pool or its buy-back' : 'No graduation reward'}.`,
 })
@@ -380,7 +436,7 @@ export async function gangSwapRevert(ctx, { status, to, tx }) {
       ? `the create pulls a ${c.seed} ${c.quoteSymbol} reward seed from the creator, ${certain ? 'but' : 'and on the state checked'} ${kinds.map((k) => (k === 'wbnb' ? `it held ${c.wbnb} ${c.quoteSymbol}` : `it had approved the pad for ${c.approved} ${c.quoteSymbol}`)).join(' and ')}`
       : c.hint
     return { gangSwap: {
-      created: false, ...(certain ? { reverted: c.error } : { mayBe: c.error }), certain, ...(c.reason && { current: c.reason }), ...(c.error === SEED && { seed: c.seed, ...(c.quoteSymbol === 'GANG' ? { gang: c.wbnb, quote: 'GANG' } : { wbnb: c.wbnb }), approved: c.approved }),
+      created: false, ...(certain ? { reverted: c.error } : { mayBe: c.error }), certain, ...(c.reason && { current: c.reason }), ...(c.error === SEED && { seed: c.seed, ...(c.quoteSymbol === 'WBNB' ? { wbnb: c.wbnb } : c.quoteSymbol === 'GANG' ? { gang: c.wbnb, quote: 'GANG' } : { quoteBalance: c.wbnb, quote: c.quoteSymbol }), approved: c.approved }),
       hint: `${certain ? '' : 'it may be this, but the state changed around its block (or could not be read), so another cause, e.g. too little gas, is possible: '}${hint}${isRewardCreate(d) ? `. ${earlierCreate(t.from, netOf(ctx) === 'testnet')}` : ''}`,
       source: `a replay of the call${c.error === SEED ? ` and the wallet's ${c.quoteSymbol}` : ''}, ${certain ? 'before its block and at it' : before ? 'before its block only' : 'at the end of its block only'}`,
     } }
@@ -430,7 +486,7 @@ async function replayCause(ctx, t, d, blockNumber) {
     return undefined
   } catch (e) {
     const r = revertIn(e, [GANGSWAP_PAD_ABI, GRAD_REFUSALS], { ...HINTS, GradNotOpen: 'the graduation reward is closed on this pad: drop --grad-reward' })
-    if (['GangSwapVersionChanged', 'GangSwapNotOpen', 'GangSwapQuoteNeedsFixedGrad', 'GradNotOpen'].includes(r?.error)) return r
+    if (['GangSwapVersionChanged', 'GangSwapNotOpen', 'GangSwapQuoteNeedsFixedGrad', 'GangSwapUnexpectedRefPool', 'BadGangSwapConfig', 'GradNotOpen'].includes(r?.error)) return r
     // a bare revert of a reward create: the pull of its seed, when the creator's quote balance or allowance was short of it there
     if (!isRewardCreate(d) || !bareRevert(e)) return null
     const seed = d.args.at(-1)?.seed
@@ -440,7 +496,8 @@ async function replayCause(ctx, t, d, blockNumber) {
     const [have, approved] = await Promise.all([ask('balanceOf', [t.from]), ask('allowance', [t.from, t.to])])
     const kinds = [have < seed && 'wbnb', approved < seed && 'approved'].filter(Boolean)
     const w = (x) => formatUnits(x, 18)
-    return kinds.length ? { error: SEED, kinds, seed: w(seed), wbnb: w(have), approved: w(approved), quoteSymbol: quoted ? 'GANG' : 'WBNB' } : null
+    const sym = quoted ? ((await ctx.client.readContract({ address: wbnb, abi: ERC20_ABI, functionName: 'symbol', blockNumber }).catch(() => null)) || fallbackQuoteSymbol(ctx, wbnb)) : 'WBNB'
+    return kinds.length ? { error: SEED, kinds, seed: w(seed), wbnb: w(have), approved: w(approved), quoteSymbol: sym } : null
   }
 }
 
@@ -514,9 +571,9 @@ async function askAddress(ctx, what, at, abi, fn, args = []) {
   return a
 }
 
-/** Display the on-chain symbol for GANG without using it to select a deployment. */
+/** Display the on-chain symbol for a non-WBNB quote without using it to select a deployment. */
 export const gangSwapQuoteSymbol = (ctx, quote) => same(quote, ctx.wbnb) ? 'WBNB'
-  : cached(ctx, `quote-symbol:${quote}`, async () => (await ctx.read(quote, ERC20_ABI, 'symbol').catch(() => null)) || 'GANG')
+  : cached(ctx, `quote-symbol:${quote}`, async () => (await ctx.read(quote, ERC20_ABI, 'symbol').catch(() => null)) || fallbackQuoteSymbol(ctx, quote))
 
 /** The GangSwapMigrator (version) `token` got at its create, for good. 0 is an error: never the version new tokens get. */
 export const gangSwapMigratorOf = (ctx, token) => cached(ctx, `of:${token}`, () => askAddress(ctx, 'this token\'s GangSwap version', ctx.pad, GANGSWAP_PAD_ABI, 'gangSwapMigratorOf', [token]))
@@ -524,7 +581,10 @@ export const gangSwapMigratorOf = (ctx, token) => cached(ctx, `of:${token}`, () 
 export function gangSwapVersion(ctx, migrator, quote = ctx.wbnb) {
   const net = netOf(ctx)
   const quoteSymbol = quoteSymbolOf(ctx, quote)
-  const deployment = GANGSWAP_VERSIONS[net][quoteSymbol]?.find((v) => same(v.migrator, migrator))
+  const pool = quoteSymbol === 'WBNB' ? GANGSWAP_VERSIONS[net].WBNB
+    : quoteSymbol === 'GANG' ? [...(GANGSWAP_VERSIONS[net].GANG ?? []), ...(GANGSWAP_VERSIONS[net].MULTI ?? [])]
+    : (GANGSWAP_VERSIONS[net].MULTI ?? [])
+  const deployment = pool?.find((v) => same(v.migrator, migrator))
   if (!deployment) throw new PoolError(`unknown GangSwap version (GangSwapMigrator ${migrator})`, { migrator, hint: UPDATE_CLI })
   return { ...deployment, quote, quoteSymbol }
 }
@@ -539,7 +599,7 @@ const contractsOf = (ctx, migrator, quote) => cached(ctx, `set:${migrator}:${quo
   if (!same(factory, known.factory) || !same(boost, known.boost) || !same(fees, known.fees)) {
     throw new PoolError(`GangSwap contracts do not match the known ${known.version} deployment`, { migrator, factory, boost, fees, hint: UPDATE_CLI })
   }
-  return { migrator, factory, boost, fees, version: known.version, quote, quoteSymbol: known.quoteSymbol }
+  return { migrator, factory, boost, fees, version: known.version, multiQuote: !!known.multiQuote, quote, quoteSymbol: known.quoteSymbol }
 })
 
 export async function gangSwapSet(ctx, token, quote = ctx.wbnb) {
@@ -596,8 +656,10 @@ async function routersFor(ctx, { factory, quoteSymbol }, all = true) {
 }
 
 /** Every check of one candidate against the token's factory, once per ctx; a PoolError when it is not the router. */
-const verifyRouter = (ctx, set, { router, builds, env }) => cached(ctx, `router:${set.factory}:${router}`, async () => {
+const verifyRouter = (ctx, set, { router, builds, env }) => cached(ctx, `router:${set.factory}:${set.multiQuote ? 'multi' : set.quote}:${router}`, async () => {
   const net = netOf(ctx)
+  const expectedWeth = set.multiQuote ? ctx.wbnb : set.quote
+  const wethLabel = set.multiQuote ? 'WBNB' : `this token's ${set.quoteSymbol} quote`
   const bad = (why) => new PoolError(`the router address ${router} is not this token's GangSwapRouter (${why}): nothing is built`, {
     router, hint: env ? `unset ${ROUTER_ENV[net]} (a development setting), then ${UPDATE_CLI}` : UPDATE_CLI,
   })
@@ -610,14 +672,14 @@ const verifyRouter = (ctx, set, { router, builds, env }) => cached(ctx, `router:
     viewOf(ctx, set.factory, FACTORY_ABI, 'INIT_CODE_PAIR_HASH', 'the GangSwap factory'),
   ])
   if (!factory || !same(factory, set.factory)) throw bad(`its factory() is ${factory ?? 'not readable'}, this token's GangSwap factory is ${set.factory}: another version's router, or none`)
-  if (!weth || !same(weth, set.quote)) throw bad(`its WETH() is ${weth ?? 'not readable'}, not this token's ${set.quoteSymbol} quote`)
+  if (!weth || !same(weth, expectedWeth)) throw bad(`its WETH() is ${weth ?? 'not readable'}, not ${wethLabel}`)
   if (!hash) throw bad('the GangSwap factory gave no INIT_CODE_PAIR_HASH()')
   const n = countInitHash(code, hash)
   if (n !== 1) throw bad(`its code has the factory's pair init code hash ${n} times, not once`)
-  const m = maskedRouter(code, set.factory, set.quote)
+  const m = maskedRouter(code, set.factory, expectedWeth)
   const build = builds.filter((b) => b.version === set.version && b.codeHash === m.hash)
   if (!build.length) throw bad('its code is not a GangSwapRouter build this CLI knows')
-  if (!build.some((b) => b.sites === m.sites)) throw bad(`its factory and ${set.quoteSymbol} are not where the GangSwapRouter build has them`)
+  if (!build.some((b) => b.sites === m.sites)) throw bad(`its factory and ${set.multiQuote ? 'WBNB' : set.quoteSymbol} are not where the GangSwapRouter build has them`)
   return router
 })
 
@@ -736,14 +798,20 @@ function sizeOf(amountIn, reserveIn, quoteSide, s, feeOnInput = true) {
 }
 
 const shownLiquidity = (s, sym) => {
-  const unit = sym === 'GANG' ? 'Gang' : 'Bnb'
+  const unit = sym === 'WBNB' ? 'Bnb' : sym === 'GANG' ? 'Gang' : 'Quote'
   return {
     [`effective${unit}`]: formatUnits(s.rq, 18), effectiveTokens: formatUnits(s.rt, 18),
     [`real${unit}`]: formatUnits(s.real, 18), [`virtual${unit}`]: formatUnits(s.virtual, 18),
   }
 }
 
-const boostOf = (ctx, token, set) => cached(ctx, `boost:${token}`, () => ctx.read(set.boost, BOOST_ABI, 'boosts', [token]))
+const boostOf = (ctx, token, set) => cached(ctx, `boost:${set.boost}:${token}`, async () => {
+  if (set.version === 'v3') {
+    const [pair, lastStepAt, quoteIs0, , v, left] = await ctx.read(set.boost, BOOST_V3_ABI, 'boosts', [token])
+    return [pair, lastStepAt, quoteIs0, v, left]
+  }
+  return ctx.read(set.boost, BOOST_ABI, 'boosts', [token])
+})
 
 function feeWindowOf(ctx, token, set) {
   return cached(ctx, `feeWindow:${token}`, async () => {
@@ -782,7 +850,7 @@ export async function gangSwapView(ctx, token, c) {
   try {
     const set = await gangSwapSet(ctx, token, quote)
     await checkPairFactory(ctx, c.pair, set)
-    const v2 = set.version === 'v2'
+    const v2 = hasV2Rules(set.version)
     const [s, b] = await Promise.all([
       pairState(ctx, token, c.pair),
       boostOf(ctx, token, set).catch((e) => { throw rpcError('reading the scheduled buy-back', e) }),
@@ -798,14 +866,14 @@ export async function gangSwapView(ctx, token, c) {
     let routerUnread = null
     const fit = (await routersFor(ctx, set).catch((e) => { routerUnread = e.message; return [] }))[0]
     const router = fit?.env ? null : fit?.router
-    const unit = set.quoteSymbol === 'GANG' ? 'Gang' : 'Bnb'
+    const unit = set.quoteSymbol === 'WBNB' ? 'Bnb' : set.quoteSymbol === 'GANG' ? 'Gang' : 'Quote'
     return {
       pair: c.pair, migrator: set.migrator, version: set.version, factory: set.factory, fees: set.fees, router: router ?? null,
       ...(fit?.env && { routerFromEnv: fit.router, routerVerified: false, routerNote: `${ROUTER_ENV[net]} names this router; it is not verified here (gang buy / gang sell check its code before they build anything)` }),
       ...(routerUnread && { routerUnread }),
       ...(!fit && !routerUnread && { routerNote: `no GangSwapRouter of this token's GangSwap version in this CLI version: gang buy / gang sell need one; ${UPDATE_CLI}` }),
       poolFeePct: Number(FEE_BPS) / 100, fee: feeRule(set.version, quoteSymbol), ...(feeWindow && { feeWindow }),
-      liquidity: { ...shownLiquidity(s, set.quoteSymbol), note: `prices follow the effective reserves (real + virtual); only the real ${unit === 'Gang' ? quoteSymbol : 'BNB'} can be paid out` },
+      liquidity: { ...shownLiquidity(s, set.quoteSymbol), note: `prices follow the effective reserves (real + virtual); only the real ${unit === 'Bnb' ? 'BNB' : quoteSymbol} can be paid out` },
       buyBack: isZero(bPair) ? { error: 'the boost has no record of this token' } : {
         [`total${unit}`]: formatUnits(v, 18), [`spent${unit}`]: formatUnits(spent, 18), [`left${unit}`]: formatUnits(left, 18), finished: left === 0n,
         stepsPlanned: Number(BOOST_STEPS), stepCapPct: Number(BOOST_CAP_BPS) / 100,
@@ -830,8 +898,8 @@ async function quoteOut(ctx, version, pair, amount, tokenIn, reserveIn, reserveO
   }
 }
 
-// A v2 swap pays the seller's net output plus ceil(net / 99) in the quote from the real reserve.
-const sellDebit = (version, out) => version === 'v2' ? out + (out + 98n) / 99n : out
+// A v2/v3 swap pays the seller's net output plus ceil(net / 99) in the quote from the real reserve.
+const sellDebit = (version, out) => hasV2Rules(version) ? out + (out + 98n) / 99n : out
 
 /** What selling `amount` on the pair pays now, from its effective reserves; null when it can't be read. */
 export async function gangSwapSellQuote(ctx, token, pair, amount, quote = ctx.wbnb) {
@@ -841,8 +909,9 @@ export async function gangSwapSellQuote(ctx, token, pair, amount, quote = ctx.wb
     const s = await pairState(ctx, token, pair)
     const out = await quoteOut(ctx, set.version, pair, amount, token, s.rt, s.rq)
     const debit = sellDebit(set.version, out)
-    if (set.version === 'v2' && debit > s.real) return null
-    return { out, real: s.real, quotedWith: quotedWith(set.version, await gangSwapQuoteSymbol(ctx, quote)), ...(set.version === 'v2' && { debit }) }
+    const v2 = hasV2Rules(set.version)
+    if (v2 && debit > s.real) return null
+    return { out, real: s.real, quotedWith: quotedWith(set.version, await gangSwapQuoteSymbol(ctx, quote)), ...(v2 && { debit }) }
   } catch { return null }
 }
 
@@ -866,7 +935,7 @@ export async function gangSwapFeeOf(ctx, token, pair, quote = ctx.wbnb) {
   try {
     const [bps, collected, accrued, feeWindow] = await Promise.all([
       ctx.read(fees, GANGSWAP_FEES_ABI, 'CREATOR_BPS'), ctx.read(fees, GANGSWAP_FEES_ABI, 'creatorFeeOf', [token]), ctx.read(pair, PAIR_ABI, 'feeAccrued'),
-      version === 'v2' ? feeWindowOf(ctx, token, set) : null,
+      hasV2Rules(version) ? feeWindowOf(ctx, token, set) : null,
     ])
     const share = feeWindow && feeWindow.state !== 'closed' ? 0n : bps
     const uncollected = (accrued * share) / BPS
@@ -899,9 +968,10 @@ export async function gangSwapFeeView(ctx, token, { graduated, pair, quote = ctx
 
 const testnetFlag = (ctx) => netOf(ctx) === 'testnet' ? ' --testnet' : ''
 
-/** One PancakeSwap leg, using the same router, funding and slippage checks as a pool trade priced through GANG. */
+/** One PancakeSwap leg, using the same router, funding and slippage checks as a pool trade priced through a non-WBNB quote. */
 export async function gangSwapQuoteConversion(ctx, { side, me, quote, token, amount, slippage }, io) {
   const symbol = await gangSwapQuoteSymbol(ctx, quote)
+  const label = same(quote, GANG_QUOTE[netOf(ctx)]) ? 'GANG' : symbol
   const buying = side === 'buy'
   const result = await poolTrade(ctx, {
     side, token: quote, quote: ctx.wbnb, me, amount, slippage, payBnb: buying, toBnb: !buying, useQuoteSymbol: symbol,
@@ -914,23 +984,25 @@ export async function gangSwapQuoteConversion(ctx, { side, me, quote, token, amo
     ...result, kind: 'gangswap', quote: symbol, quoteAddress: quote,
     conversion: { targetToken: token, from: buying ? 'BNB' : symbol, to: buying ? symbol : 'BNB', venue: 'pancakeswap' },
     ...(followUp && {
-      converts: `BNB→GANG only; does not buy ${token}`,
+      converts: `BNB→${label} only; does not buy ${token}`,
       ...(io.rawOnly ? { next: followUp } : { afterThisLands: followUp }),
-      note: `${result.note}. After this swap lands, preview the token buy with the ${symbol} received. Re-running --pay-bnb previews another BNB-to-GANG swap.`,
+      note: `${result.note}. After this swap lands, preview the token buy with the ${symbol} received. Re-running --pay-bnb previews another BNB-to-${label} swap.`,
     }),
   }
 }
 
-export const GANG_BNB_OUT_WARNING = 'The sell pays GANG. Receiving BNB requires a separate --convert-quote step.'
+export const gangSwapBnbOutWarning = (sym = 'GANG') => `The sell pays ${sym}. Receiving BNB requires a separate --convert-quote step.`
+export const GANG_BNB_OUT_WARNING = gangSwapBnbOutWarning('GANG')
 
 export async function gangSwapBnbOut(ctx, token, quote, expect, me, slippage, rawOnly) {
   try {
+    const sym = same(quote, GANG_QUOTE[netOf(ctx)]) ? 'GANG' : await gangSwapQuoteSymbol(ctx, quote)
     const out = await pancakeQuote(ctx, expect, [quote, ctx.wbnb])
     return {
       bnbConversion: {
         estimateBnb: formatUnits(out, 18),
-        next: `gang sell --token ${token} --to-bnb --convert-quote --amount <GANG received> --from ${me} --slippage ${slippage}${testnetFlag(ctx)}${rawOnly ? ' --calldata' : ''}`,
-        note: 'The sell pays GANG. After it lands, preview the separate PancakeSwap conversion using the actual GANG received.',
+        next: `gang sell --token ${token} --to-bnb --convert-quote --amount <${sym} received> --from ${me} --slippage ${slippage}${testnetFlag(ctx)}${rawOnly ? ' --calldata' : ''}`,
+        note: `The sell pays ${sym}. After it lands, preview the separate PancakeSwap conversion using the actual ${sym} received.`,
       },
     }
   } catch (e) {
@@ -978,7 +1050,7 @@ async function build(ctx, p, { rawOnly, summarize, revertOf }) {
   const { version, quoteSymbol: quoteKey } = await gangSwapSet(ctx, token, quote)
   const quoteSymbol = await gangSwapQuoteSymbol(ctx, quote)
   const unit = quoteKey === 'WBNB' ? 'BNB' : quoteSymbol
-  if (quoteKey === 'GANG' && side === 'buy' && p.payBnb) {
+  if (quoteKey !== 'WBNB' && side === 'buy' && p.payBnb) {
     return gangSwapQuoteConversion(ctx, { side: 'buy', me, quote, token, amount: p.amount, slippage }, { rawOnly, summarize, revertOf })
   }
   const s = await pairState(ctx, token, pair)
@@ -1039,24 +1111,26 @@ async function build(ctx, p, { rawOnly, summarize, revertOf }) {
     floor = minOut
     if (minOut === 0n) throw new PoolError('this sell would pay 0: raise --amount')
     const debit = sellDebit(version, expect)
+    const v2 = hasV2Rules(version)
     if (debit > s.real) {
-      return failOut({ step: 'pool-sell', error: `this sell requires ${formatUnits(debit, 18)} ${unit}${version === 'v2' ? ` including the ${quoteSymbol} fee` : ''}, more than the pool's real liquidity (${formatUnits(s.real, 18)} ${unit}): it can't be paid, so nothing is built`, liquidity: shownLiquidity(s, quoteKey) })
+      return failOut({ step: 'pool-sell', error: `this sell requires ${formatUnits(debit, 18)} ${unit}${v2 ? ` including the ${quoteSymbol} fee` : ''}, more than the pool's real liquidity (${formatUnits(s.real, 18)} ${unit}): it can't be paid, so nothing is built`, liquidity: shownLiquidity(s, quoteKey) })
     }
     const path = [token, quote]
-    const convertToBnb = p.toBnb && quoteKey === 'GANG'
+    const convertToBnb = p.toBnb && quoteKey !== 'WBNB'
+    const receiveLabel = quoteKey === 'GANG' ? 'GANG' : quoteSymbol
     call = { functionName: p.toBnb && quoteKey === 'WBNB' ? 'swapExactTokensForETH' : 'swapExactTokensForTokens', args: [amount, minOut, path, me, deadline] }
     pull = { token, need: amount, sym: null, approveStep: 'approve' }
     const size = sizeOf(amount, s.rt, debit, s, version === 'v1')
     const sizeWarning = large(size.pctOfRealLiquidity, 'sell')
     fields = {
       step: 'pool-sell', venue: 'gangswap', via: 'gangswap-router', router, pair, function: call.functionName,
-      amount: formatUnits(amount, 18), receive: p.toBnb ? (convertToBnb ? 'GANG' : 'BNB') : quoteSymbol, quote: quoteSymbol, path, poolFeePct: Number(FEE_BPS) / 100,
+      amount: formatUnits(amount, 18), receive: p.toBnb ? (convertToBnb ? receiveLabel : 'BNB') : quoteSymbol, quote: quoteSymbol, path, poolFeePct: Number(FEE_BPS) / 100,
       expectOut: formatUnits(expect, 18), minOut: formatUnits(minOut, 18), slippagePct: slippage, deadline: Number(deadline),
       version, quotedWith: quotedWith(version, quoteSymbol), ...size, liquidity: shownLiquidity(s, quoteKey), ...guard?.info,
-      ...(version === 'v2' && { poolQuoteOut: formatUnits(debit, 18), poolFeeQuote: formatUnits(debit - expect, 18) }),
+      ...(v2 && { poolQuoteOut: formatUnits(debit, 18), poolFeeQuote: formatUnits(debit - expect, 18) }),
       ...sizeWarning,
       ...(convertToBnb && {
-        warning: [GANG_BNB_OUT_WARNING, sizeWarning.warning].filter(Boolean).join(' '),
+        warning: [gangSwapBnbOutWarning(receiveLabel), sizeWarning.warning].filter(Boolean).join(' '),
         ...await gangSwapBnbOut(ctx, token, quote, expect, me, slippage, rawOnly),
       }),
       note: `minOut is the fee-inclusive quote reduced by --slippage. The pool can only pay out its real ${unit}.`,

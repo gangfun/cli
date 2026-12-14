@@ -640,7 +640,7 @@ creator, less any promoter share the creator set, before and after graduation, n
                                          The fee is the creator's own: never the tax recipient's or a buy-back / split / LP
                                          module's. gang info / status (the creator's) and gang portfolio show it too
   gang creator-fee --token <addr> --close-window
-                                         anyone can preview the closing collection for a graduated GangSwap v2 token
+                                         anyone can preview the closing collection for a graduated GangSwap v2/v3 token
                                          after the one-minute grace period. The closing collection pays the creator 0 in the token's quote.
                                          Show the preview and wait for approval before gang execute
 
@@ -724,11 +724,13 @@ AGENT WINDOW (GangLaunchpad 3.0, 0.49.0+; the pad says whether it is open):
                                          only once the chain shows one), its balance then and now
 
 GANGSWAP (an optional graduation venue on GangLaunchpad 3.0):
-  gang create … --venue gangswap [--quote WBNB|GANG] [--grad 6|9|12|15] [--agent-window <1-1440>] [--grad-reward <seed> …]
-                                         The quote and venue are fixed at create. WBNB is the default. GANG is open on BSC
-                                         mainnet and testnet where the pad serves it. The GANG graduation target uses the QuoteRegistry’s
-                                         fixed amount for the selected BNB tier. Omit --ref-pool. The curve is untaxed.
-                                         A scheduled buy-back and burn starts at graduation. v2 buys and sells pay 1% in
+  gang create … --venue gangswap [--quote WBNB|GANG|<0x-erc20>] [--ref-pool <0x-pair>] [--grad 6|9|12|15] [--agent-window <1-1440>] [--grad-reward <seed> …]
+                                         The quote and venue are fixed at create. WBNB is the default. GANG and other
+                                         eligible 18-decimal ERC-20 quotes (shared multi-quote v3) are open on BSC mainnet
+                                         and testnet where the pad serves them. Quotes with a fixed QuoteRegistry amount
+                                         (such as GANG) omit --ref-pool; dynamically priced v3 quotes pass --ref-pool (or
+                                         use the default reference pool when known). The curve is untaxed.
+                                         A scheduled buy-back and burn starts at graduation. v2/v3 buys and sells pay 1% in
                                          the quote. Fees go to the platform during the buy-back, for 60 seconds after its
                                          last step and on the first collection after that. Later collections split 70% to
                                          the creator and 30% to the platform.
@@ -737,9 +739,10 @@ GANGSWAP (an optional graduation venue on GangLaunchpad 3.0):
   gang info / status / quote             Read the quote, graduation target, fee rules or buy quote on the curve or pair.
   gang buy / gang sell                   After graduation, trades use the token's GangSwapRouter. WBNB: buys pay BNB by
                                          default, --use-quote pays WBNB. Sells pay WBNB, or BNB with --to-bnb.
-                                         GANG: trades pay and receive GANG. --pay-bnb previews a separate BNB → GANG swap
-                                         first. --to-bnb shows a separate GANG → BNB conversion after the sell. Follow the
-                                         preview’s follow-up command with the GANG received.
+                                         Non-WBNB quotes (GANG or v3 quotes): trades pay and receive the quote token.
+                                         --pay-bnb previews a separate BNB → quote swap first. --to-bnb shows a separate
+                                         quote → BNB conversion after the sell. Follow the preview's follow-up command
+                                         with the quote received.
 
 GRADUATION REWARD (冲毕业奖励, GangLaunchpad 3.0, 0.42.0+; open on BSC mainnet and testnet; the pad says whether it is open):
   gang create … --grad-reward <seed> [--gr-min-buy <amount>] [--gr-entries <1-20>] [--gr-last <0-50>] [--gr-refund-days <30-180>]
@@ -1582,7 +1585,7 @@ async function routed(verb) {
   if (flag('ref') && !(verb === 'buy' || verb === 'mint')) fail('--ref (an inviter) applies to gang buy / mint / follow only', { token })
   if (flag('promoter') && verb !== 'buy') fail('--promoter applies to gang buy only: a wallet binds by its first buy', { token })
   const kind = await padKind(token, verb)
-  if (flag('convert-quote') && (verb !== 'sell' || kind !== 'gangswap')) fail('--convert-quote is for gang sell on a GANG GangSwap token only', { token, kind })
+  if (flag('convert-quote') && (verb !== 'sell' || kind !== 'gangswap')) fail('--convert-quote is for gang sell on a non-WBNB GangSwap token only', { token, kind })
   if (flag('promoter') && kind !== 'v3') fail('--promoter is for V3 curve tokens on GangLaunchpad 3.0', { token, kind })
   if (flag('cd-uncounted') && !(verb === 'buy' && kind === 'v3')) fail('--cd-uncounted applies to gang buy of a graduated V3 token with a countdown reward', { token, kind })
   // 铸币飞轮 mints name the inviter in the contract call (fly.js); every other buy / mint carries the invite tag
