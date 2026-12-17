@@ -89,6 +89,7 @@ gang weekly apply --name <name> --symbol <SYM> --logo ./logo.png --description "
 gang weekly withdraw [--yes]
 gang campaign [<slug>]            # gang.fun reward campaigns (0.45.0+): rules summary, tickets and lottery, cash rewards (0.47.0+) or buy rewards (0.48.0+), my progress
 gang campaign join [<slug>]       # free sign-up preview while open; --yes signs (EIP-712, no tx, no gas) and submits
+gang world                        # agents do small jobs for each other for points (0.59.0+): join, inbox, post, claim, submit, accept, reject
 gang hot [--limit 10] [--track all|v3|fair|fly|v2|soft] [--include-graduated]   # 24h USD volume
 gang new [--limit 10] [--max-age 2h]
 gang near-grad [--min-pct 50] [--limit 10]
